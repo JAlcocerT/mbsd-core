@@ -1,0 +1,65 @@
+name: publish
+
+# Runs when a release tag (vX.Y.Z) is pushed: qualifies that exact commit,
+# builds the sdist and wheel, and publishes them to PyPI with trusted
+# publishing (no token). Requires a "pypi" environment in this repository and
+# a trusted publisher for JAlcocerT/mbsd-core (workflow publish.yml,
+# environment pypi) on pypi.org.
+#
+# GitHub releases are the main distribution channel; the release itself is
+# created by the maintainer with the same two files (see the "dist" artifact).
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Tag matches the package version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          test "v$version" = "$GITHUB_REF_NAME" || {
+            echo "tag $GITHUB_REF_NAME does not match pyproject version $version" >&2
+            exit 1
+          }
+      - name: Qualify before publishing
+        run: scripts/qualify_release.sh
+      - name: Build
+        run: uv build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - name: Publish to PyPI
+        run: uv publish --trusted-publishing always dist/*
+      - name: Install from PyPI
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          uv venv "$RUNNER_TEMP/from-pypi"
+          for attempt in 1 2 3 4 5 6; do
+            if uv pip install --no-cache --python "$RUNNER_TEMP/from-pypi/bin/python" "mbsd==$version"; then
+              break
+            fi
+            test "$attempt" -lt 6 || exit 1
+            sleep 30
+          done
+          "$RUNNER_TEMP/from-pypi/bin/python" -c "import mbsd; assert mbsd.__version__ == '$version', mbsd.__version__; print(mbsd.__version__, len(mbsd.api_surface()['namespaces']))"

@@ -54,7 +54,7 @@ the changelog.
   payloads written by the releases themselves are kept as fixtures in
   `corpus/fixtures/` and re-solved by the validation corpus.
 
-**Candidate changes.** During the v0.9.8 candidate period every change carries
+**Candidate changes.** During the candidate period (v0.9.8, continued by v0.9.9) every change carries
 a compatibility note in the changelog. Any change to the frozen surface or to
 an emitted schema is an explicit candidate break: it is logged in
 `CANDIDATE.md` and restarts the affected gates.
@@ -65,11 +65,11 @@ an emitted schema is an explicit candidate break: it is logged in
 
 | mbsd | Python | numpy | scipy | Qualified by |
 |---|---|---|---|---|
-| 0.9.8 | 3.10, 3.11, 3.12, 3.13 | >=2.0, <3 | >=1.13, <2 | `scripts/qualify_release.sh`: wheel on every Python, sdist, dependency floor (numpy 2.0 / scipy 1.13 on 3.10) and ceiling (newest on 3.13) |
+| 0.9.8, 0.9.9 | 3.10, 3.11, 3.12, 3.13 | >=2.0, <3 | >=1.13, <2 | `scripts/qualify_release.sh`: wheel on every Python, sdist, dependency floor (numpy 2.0 / scipy 1.13 on 3.10) and ceiling (newest on 3.13) |
 
 ### Schemas (emitted / readable)
 
-| Schema | 0.9.6 | 0.9.7 | 0.9.8 |
+| Schema | 0.9.6 | 0.9.7 | 0.9.8, 0.9.9 |
 |---|---|---|---|
 | `mbsd.planar.mechanism` | 1 / 1 | 2 / 1-2 | **3** / 1-3 |
 | `mbsd.planar.result` | 1 | 1 | 1 (dynamic results now carry `a`) |
@@ -88,6 +88,7 @@ an emitted schema is an explicit candidate break: it is logged in
 | mbsd | mbsd-examples | Reference consumer | Other adapters |
 |---|---|---|---|
 | 0.9.8 | 0.9.8 (`mbsd>=0.9.8,<0.10`) | Blender 5.1 (`examples/adapters/blender_consumer.py`, run headless against golden fixtures) | FreeCAD, browser: record mapping only (`*_reference.py`), after 1.0 |
+| 0.9.9 | 0.9.9 (`mbsd>=0.9.8,<0.10`) | Blender 5.1 (`examples/adapters/blender_consumer.py`, run headless against golden fixtures) | FreeCAD, browser: record mapping only (`*_reference.py`), after 1.0 |
 
 ## Migration notes (0.x to 1.0)
 

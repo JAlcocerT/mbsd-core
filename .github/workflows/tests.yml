@@ -48,8 +48,7 @@ jobs:
 
   qualify:
     # Release qualification: clean export, sdist + wheel, every supported
-    # Python against the installed wheel, dependency floor and ceiling, and a
-    # TestPyPI upload dry run (nothing is sent).
+    # Python against the installed wheel, and dependency floor and ceiling.
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:

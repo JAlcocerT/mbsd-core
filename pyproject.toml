@@ -1,7 +1,7 @@
 [project]
 name = "mbsd"
-version = "0.9.8"
-description = "Readable Python tools for planar multibody mechanism kinematics and dynamics."
+version = "0.9.9"
+description = "Multibody system dynamics in Python: readable planar and spatial rigid-body mechanism kinematics and dynamics, with validation reports and portable JSON."
 readme = "readme.md"
 requires-python = ">=3.10"
 dependencies = [
@@ -44,6 +44,9 @@ dev = [
 [project.urls]
 Homepage = "https://multibodysystemsdynamics.com"
 Repository = "https://github.com/JAlcocerT/mbsd-core"
+Changelog = "https://github.com/JAlcocerT/mbsd-core/blob/main/CHANGELOG.md"
+Examples = "https://github.com/JAlcocerT/mbsd-examples"
+Issues = "https://github.com/JAlcocerT/mbsd-core/issues"
 
 [build-system]
 requires = ["hatchling>=1.25"]

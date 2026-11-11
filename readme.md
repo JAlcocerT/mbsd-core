@@ -18,7 +18,8 @@ and CAD-specific integrations remain separate while the API stabilizes.
 Portable JSON and CSV exports support downstream applications and neutral CAD
 handoffs.
 
-**0.9.8 is the 1.0 release candidate.** Its public surface is frozen and
+**0.9.9 is the 1.0 release candidate** (0.9.8 with no API or schema change).
+Its public surface is frozen and
 classified (`mbsd.api_surface()`; see [STABILITY.md](STABILITY.md) for the
 stable / experimental / deprecated classes, the versioning, deprecation and
 schema policies, compatibility tables and migration notes). The candidate
@@ -29,10 +30,23 @@ tolerances, solver settings and provenance for every stable capability.
 
 ## Install
 
+GitHub releases are the main distribution channel. Install a tagged release
+directly, or download the wheel attached to the
+[release](https://github.com/JAlcocerT/mbsd-core/releases):
+
+```bash
+python -m pip install "mbsd @ git+https://github.com/JAlcocerT/mbsd-core@v0.9.9"
+```
+
+`mbsd` is also on PyPI (`python -m pip install mbsd`), published by the same
+tagged workflow; if the two ever differ, the GitHub release is the reference.
+
+For development:
+
 ```bash
 git clone https://github.com/JAlcocerT/mbsd-core.git
 cd mbsd-core
-git checkout v0.9.8
+git checkout v0.9.9
 uv sync --extra dev
 ```
 

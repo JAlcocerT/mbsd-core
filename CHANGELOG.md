@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.9.9 - Release Candidate, Published
+
+Continues the 1.0 release candidate. Compatibility note: **no API or schema
+change**; `mbsd.api_surface()` and every emitted schema are identical to
+0.9.8, so this is not a candidate break and the candidate period keeps its
+planned close (`CANDIDATE.md`).
+
+- **Tagged on a passing tree.** `v0.9.8` was tagged before the test-only fix
+  to the convergence corpus case (candidate entry #2), so that commit failed
+  CI on Python 3.11-3.13. `v0.9.9` includes the fix.
+- **Distribution.** GitHub releases are the main channel: the readme documents
+  installing a tagged release with pip, and each release carries the sdist
+  and wheel. `mbsd` is also published to PyPI by `.github/workflows/publish.yml`
+  on a `vX.Y.Z` tag (trusted publishing, after `scripts/qualify_release.sh`
+  passes on that commit). The manual TestPyPI workflow and the upload dry run
+  in the qualification script are removed.
+- **Package metadata.** The summary names planar and spatial rigid bodies;
+  changelog, examples and issue URLs added.
+
 ## v0.9.8 - Release Candidate and Compatibility Freeze
 
 The 1.0 release candidate: no new physics family; the public surface and

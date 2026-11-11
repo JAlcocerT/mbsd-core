@@ -11,7 +11,6 @@
 # 4. Install the sdist the same way once.
 # 5. Dependency floor (numpy 2.0, scipy 1.13 on the oldest Python) and
 #    ceiling (newest releases on the newest Python).
-# 6. A TestPyPI dry run of the upload (nothing is sent).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -83,9 +82,5 @@ log "dependency ceiling on Python $NEWEST (newest releases)"
 venv_with "$NEWEST" "$WORK/venv-ceiling" "$WHEEL" --upgrade numpy scipy
 "$WORK/venv-ceiling/bin/python" -c "import numpy, scipy; print('   numpy', numpy.__version__, 'scipy', scipy.__version__)"
 run_suite "$WORK/venv-ceiling/bin/python" "ceiling"
-
-log "TestPyPI dry run (nothing is uploaded)"
-uv publish --dry-run --publish-url https://test.pypi.org/legacy/ --check-url https://test.pypi.org/simple/ \
-  --token dry-run-placeholder "$WHEEL" "$SDIST" 2>&1 | sed 's/^/   /'
 
 log "qualified mbsd $VERSION from $(git -C "$ROOT" rev-parse --short HEAD)"

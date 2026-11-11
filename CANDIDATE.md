@@ -1,6 +1,7 @@
-# v0.9.8 Release Candidate Log
+# Release Candidate Log (v0.9.8, v0.9.9)
 
-v0.9.8 is the 1.0 release candidate. Its public surface (`mbsd.api_surface()`)
+v0.9.8 is the 1.0 release candidate; v0.9.9 continues it with no API or
+schema change (see "Candidate releases"). Its public surface (`mbsd.api_surface()`)
 and emitted schemas are frozen. This file records the candidate period: who
 pinned the candidate, every reported incompatibility, and its resolution.
 
@@ -8,15 +9,28 @@ pinned the candidate, every reported incompatibility, and its resolution.
 
 | | |
 |---|---|
-| Candidate | mbsd `0.9.8`, mbsd-examples `0.9.8` |
+| Candidate | mbsd `0.9.8` then `0.9.9`, mbsd-examples `0.9.8` then `0.9.9` |
 | Opened | 2026-11-08 |
 | Planned close | 2026-11-22 (two weeks), extended by any candidate break |
-| Pinned by | `mbsd-examples` (`mbsd>=0.9.8,<0.10`, CI on core `v0.9.8`), the Blender reference consumer |
+| Pinned by | `mbsd-examples` (`mbsd>=0.9.8,<0.10`, CI on core `v0.9.9`), the Blender reference consumer |
 
 The period closes only when every entry below is resolved and no breaking
 incompatibility is open. A change to the frozen surface or to an emitted
 schema is a **candidate break**: it restarts the affected gates (API surface,
 corpus, packaging qualification, reference consumer) and the two-week clock.
+
+## Candidate releases
+
+| Release | Date | Change to the frozen surface or schemas | Effect on the period |
+|---|---|---|---|
+| 0.9.8 | 2026-11-08 | the freeze itself | opens the period |
+| 0.9.9 | 2026-11-11 | none: `mbsd.api_surface()` and every emitted schema are identical to 0.9.8 | not a candidate break; the planned close stays 2026-11-22 |
+
+0.9.9 exists for release hygiene. The `v0.9.8` tags predate the test-only
+fixes logged as entries #2 and #3, so the tagged commits did not pass CI;
+`v0.9.9` is tagged on commits where every gate passes. It is also the first
+release published to PyPI (through `.github/workflows/publish.yml`, trusted
+publishing). GitHub releases remain the main distribution channel.
 
 ## Gates
 
@@ -27,7 +41,7 @@ corpus, packaging qualification, reference consumer) and the two-week clock.
 | Stable API frozen | `tests/test_api_surface.py`, `schemas/mbsd.api-surface-v1.json` | passing |
 | Schemas frozen | `release-compatibility.json`, fixtures `corpus/fixtures/` | passing |
 | Python / dependency / packaging matrix | `scripts/qualify_release.sh`, CI `qualify` job | passing |
-| Examples against the candidate tag | mbsd-examples CI on core `v0.9.8` | passing |
+| Examples against the candidate tag | mbsd-examples CI on core `v0.9.9` | passing |
 | Reference consumer | Blender 5.1 headless run on golden fixtures | passing |
 | Docs agree with machine-readable claims | `tests/test_api_surface.py`, operation manifest test | passing |
 | Feedback period ends without a breaking incompatibility | this log | open until 2026-11-22 |
