@@ -11,7 +11,7 @@ code, so no public symbol can appear, disappear or change class silently.
 | Class | Meaning | Where |
 |---|---|---|
 | **stable** | Semantic versioning from 1.0: a breaking change needs a major release. | `mbsd`, `mbsd.errors`, `mbsd.reports`, `mbsd.planar`, `mbsd.planar.analysis`, `mbsd.spatial` (`__all__`), and the stable builder methods |
-| **experimental** | Importable and tested, may change in a minor release, excluded from the stable claim. | `mbsd.experimental`; `SpatialMechanism.simulate_fixed_orientation()`, `force()`, `dynamics_*()` |
+| **experimental** | Importable and tested, may change in a minor release, excluded from the stable claim. | `mbsd.experimental`; `SpatialMechanism.simulate_fixed_orientation()`, `force()`, `dynamics_*()`; stateful force elements (`StatefulForceElement`, `stateful_force()`, `simulate(elements=...)`, new in 0.9.9) |
 | **deprecated** | Works and emits `DeprecationWarning`; removed in **1.0.0**. | the pre-0.9.7 free-body / coupled result types in `mbsd.spatial`; `SpatialMechanism.simulate_free_body()`, `simulate_coupled_rigid_bodies()`, `simulate_constrained_rigid_bodies()`, `rigid_body_*()`, `coupled_*()` |
 | **internal** | No promise. | everything else: `mbsd.planar.solver`, `.dynamics`, `.jacobians`, `.constraints`, `mbsd.spatial.builder`, names starting with `_`, the `model` attribute's kernel objects |
 
@@ -54,7 +54,7 @@ the changelog.
   payloads written by the releases themselves are kept as fixtures in
   `corpus/fixtures/` and re-solved by the validation corpus.
 
-**Candidate changes.** During the candidate period (v0.9.8, continued by v0.9.9) every change carries
+**Candidate changes.** During the candidate period (v0.9.8, reopened by v0.9.9) every change carries
 a compatibility note in the changelog. Any change to the frozen surface or to
 an emitted schema is an explicit candidate break: it is logged in
 `CANDIDATE.md` and restarts the affected gates.
@@ -69,19 +69,23 @@ an emitted schema is an explicit candidate break: it is logged in
 
 ### Schemas (emitted / readable)
 
-| Schema | 0.9.6 | 0.9.7 | 0.9.8, 0.9.9 |
-|---|---|---|---|
-| `mbsd.planar.mechanism` | 1 / 1 | 2 / 1-2 | **3** / 1-3 |
-| `mbsd.planar.result` | 1 | 1 | 1 (dynamic results now carry `a`) |
-| `mbsd.planar.point_trace` | 1 | 1 | 1 |
-| `mbsd.planar.joint_loads` | 1 | 2 | **3** |
-| `mbsd.spatial.model` | 3 / 1-3 | 4 / 1-4 | 4 / 1-4 |
-| `mbsd.spatial.constrained_rigid_body_dynamic_result` | 2 | 3 / 1-3 | 3 / 1-3 |
-| `mbsd.interop.transform_tracks` | 1 | 1 | 1 |
-| `mbsd.operations` | 1 | 1 | 1 (adds `api_surface`) |
-| `mbsd.capabilities` | 1 | 1 | 1 |
-| `mbsd.api_surface` | - | - | **1** |
-| `mbsd.validation_corpus` | - | - | **1** |
+| Schema | 0.9.6 | 0.9.7 | 0.9.8 | 0.9.9 |
+|---|---|---|---|---|
+| `mbsd.planar.mechanism` | 1 / 1 | 2 / 1-2 | **3** / 1-3 | 3, or **4** with a non-cubic table / 1-4 |
+| `mbsd.planar.result` | 1 | 1 | 1 (dynamic results now carry `a`) | 1 |
+| `mbsd.planar.point_trace` | 1 | 1 | 1 | 1 |
+| `mbsd.planar.joint_loads` | 1 | 2 | **3** | 3 |
+| `mbsd.spatial.model` | 3 / 1-3 | 4 / 1-4 | 4 / 1-4 | 4, or **5** with a prismatic joint or drive or a non-cubic table / 1-5 |
+| `mbsd.spatial.kinematic_result` | 1 | 1 | 1 | 1 (capabilities add `prismatic_joints`) |
+| `mbsd.spatial.constrained_rigid_body_dynamic_result` | 2 | 3 / 1-3 | 3 / 1-3 | **4** / 1-4 |
+| `mbsd.interop.transform_tracks` | 1 | 1 | 1 | 1 |
+| `mbsd.operations` | 1 | 1 | 1 (adds `api_surface`) | 1 |
+| `mbsd.capabilities` | 1 | 1 | 1 | 1 |
+| `mbsd.api_surface` | - | - | **1** | 1 (adds the 0.9.9 symbols) |
+| `mbsd.validation_corpus` | - | - | **1** | 1 (32 cases) |
+
+A model that uses no 0.9.9 feature is written exactly as 0.9.8 wrote it (same
+schema version, same bytes, same `model_id`), so 0.9.8 readers still read it.
 
 ### Examples and adapters
 
@@ -91,6 +95,13 @@ an emitted schema is an explicit candidate break: it is logged in
 | 0.9.9 | 0.9.9 (`mbsd>=0.9.8,<0.10`) | Blender 5.1 (`examples/adapters/blender_consumer.py`, run headless against golden fixtures) | FreeCAD, browser: record mapping only (`*_reference.py`), after 1.0 |
 
 ## Migration notes (0.x to 1.0)
+
+**0.9.9 additions.** Nothing written for 0.9.8 needs to change.
+`simulate()` now differences the constraint bias once (`constraint_bias=
+"central"`); pass `constraint_bias="richardson"` to reproduce 0.9.8 results
+to the last digits. Results are written as constrained-result v4; v1-v3 stay
+readable. `Tabulated(..., interpolation="pchip")` is the recommended choice
+for held or stepped inputs; the default stays `"cubic"`.
 
 **Spatial dynamics entry points (0.9.7).** Replace `simulate_free_body()`,
 `simulate_coupled_rigid_bodies()` and `simulate_constrained_rigid_bodies()`

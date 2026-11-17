@@ -1,15 +1,17 @@
 # MBSD Portable Schemas
 
 These JSON Schemas describe the engine-neutral payloads emitted by MBSD
-`0.9.8`. Runtime readers remain authoritative because they additionally check
+`0.9.9`. Runtime readers remain authoritative because they additionally check
 cross-field physics invariants, identities, and force/reaction balances.
 
-- `mbsd.spatial.model-v4.schema.json`: spatial bodies, frames, and stable joint
-  descriptors, including revolute and parallel-axes joints and stable entity
-  IDs. `model-v3` stays published for readers of older payloads.
-- `mbsd.spatial.constrained-result-v3.schema.json`: six-DOF state, reaction,
-  multiplier, drive-effort, identity, and provenance records from
-  `simulate()`. `constrained-result-v2` stays published.
+- `mbsd.spatial.model-v5.schema.json`: spatial bodies, frames, and stable joint
+  descriptors, including revolute, parallel-axes and prismatic joints and
+  stable entity IDs. Written only for a model that needs it; `model-v4` (the
+  usual output) and `model-v3` stay published.
+- `mbsd.spatial.constrained-result-v4.schema.json`: six-DOF state, reaction,
+  multiplier, drive-effort, torque-pair, stateful-element, identity, and
+  provenance records from `simulate()`. `constrained-result-v3` and `v2` stay
+  published.
 - `mbsd.interop.transform-tracks-v1.schema.json`: transform animation handoff
   consumed by the FreeCAD-, Blender-, browser-, and generic reference adapters.
 - `mbsd.planar.joint-loads-v3.schema.json`: named planar joint reactions,
@@ -25,6 +27,29 @@ meanings, removed fields, and new closed-enum values require a new schema
 version. Consumers must reject unsupported versions before interpreting data.
 
 ## Migration notes
+
+Planar-mechanism v4 adds an optional `interpolation` (`"pchip"` or
+`"linear"`) on `tabulated` laws; absent means cubic. It is emitted only when a
+model has a non-cubic table, so every other model is still written as v3 with
+the same bytes. A v3 payload that carries `interpolation` is rejected, since a
+v3 reader would silently use a cubic.
+
+Spatial-model v5 adds the `prismatic` joint kind (`slide_axis: "local_z"`),
+`metadata.prismatic_drives`, and the same optional table `interpolation`; its
+capabilities add `prismatic_joint_residual` and a `prismatic` Jacobian entry,
+and its conventions add `prismatic_joint_frames` and
+`tabulated_interpolation`. It is written only when a model needs one of these;
+otherwise v4 is written unchanged. v4 readers must reject v5; MBSD reads v1-v5.
+
+Constrained-result v4 adds `prismatic` and `prismatic_drive` constraint rows
+(drive effort in N on body j), `interaction_torque_world` with
+`provenance.torque_pair_descriptors`, the `stateful_elements` block with
+`provenance.stateful_element_descriptors`, and `provenance.constraint_bias`
+(`"central"` or `"richardson"`, matching `jacobian_rate`). Capabilities add
+`torque_pairs` and `stateful_force_elements` and list `prismatic` and
+`prismatic_drive`. Identity payloads gain keys only for features a run uses
+(and `constraint_bias` only when it is not Richardson), so a run v3 could
+express keeps its v3 identities. MBSD reads v1-v4.
 
 Planar-mechanism v3 adds `gear` and `rack` user-constraint kinds (with
 `body_a`, `body`, `carrier` / `axis`, `ratio` / `radius`, `offset`) and an

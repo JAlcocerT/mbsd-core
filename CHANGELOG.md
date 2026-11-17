@@ -1,15 +1,46 @@
 # Changelog
 
-## v0.9.9 - Release Candidate, Published
+## v0.9.9 - Release Candidate: Vehicle-Study Additions
 
-Continues the 1.0 release candidate. Compatibility note: **no API or schema
-change**; `mbsd.api_surface()` and every emitted schema are identical to
-0.9.8, so this is not a candidate break and the candidate period keeps its
-planned close (`CANDIDATE.md`).
+Continues the 1.0 release candidate. Compatibility note: **candidate break**.
+It adds public surface and new schema versions, so every gate was rerun and
+the candidate clock restarts at the tag (`CANDIDATE.md`, entry #4). All
+additions are additive: code written for 0.9.8 runs unchanged, and a model
+that uses no 0.9.9 feature is written exactly as before (same schema version,
+bytes and `model_id`). The scope comes from measured limits in the vehicle
+studies (shorts #12-#39); each item has analytical tests and the validation
+corpus grows to 32 cases.
 
-- **Tagged on a passing tree.** `v0.9.8` was tagged before the test-only fix
-  to the convergence corpus case (candidate entry #2), so that commit failed
-  CI on Python 3.11-3.13. `v0.9.9` includes the fix.
+- **Cheaper constraint bias.** `simulate()` differences `Jdot*u` once
+  (`constraint_bias="central"`, the new default) instead of a Richardson
+  pair; `constraint_bias="richardson"` reproduces 0.9.8. Two internal costs
+  are gone as well (drive time derivatives no longer evaluate every joint
+  residual to count rows; the right-hand side skips the position residual
+  without stabilization). #39 full car, 2 s, RK45 1e-6, same machine: 0.9.7
+  103.7 s / 50.2 ms per evaluation, 0.9.9 53.2 s / 25.1 ms (1.95x), with a
+  smaller position error against the reference (0.06 mm against 0.17 mm).
+- **Torque pairs.** `pair_torque(body_i, body_j, torque_on_i_world)` returns a
+  `RigidBodyPairTorque`, an equal-and-opposite internal moment passed in
+  `simulate(interactions=...)`; results carry `interaction_torque_world`.
+- **Spatial prismatic joint.** `prismatic()` (5 rows, analytic Jacobian) and
+  `prismatic_drive(joint, law=)`, with the axial force in `drive_efforts`;
+  new `PrismaticJoint3D` and `SpatialPrismaticDrive`. Models with one are
+  written as spatial model v5.
+- **Non-overshooting tables.** `Tabulated(..., interpolation="pchip" |
+  "linear")`; cubic stays the default. Written only when not cubic, as planar
+  mechanism v4 or spatial model v5.
+- **Stateful force elements (experimental).** `stateful_force(...)` returns a
+  `StatefulForceElement` (`mbsd.experimental`) whose state is integrated with
+  the bodies through `simulate(elements=...)`; results carry the states,
+  element power, stored and dissipated energy, and `check()` uses them in the
+  energy balance.
+- **Schemas.** Constrained-result v4 (always), spatial model v5 and planar
+  mechanism v4 (only when needed), with JSON Schemas and migration notes in
+  `schemas/README.md`. Spatial kinematic-result v1 is unchanged; its
+  capabilities gain `prismatic_joints`.
+- **Release hygiene.** `v0.9.8` was tagged before the test-only fix to the
+  convergence corpus case (candidate entry #2), so that commit failed CI;
+  `v0.9.9` is tagged on a passing tree.
 - **Distribution.** GitHub releases are the main channel: the readme documents
   installing a tagged release with pip, and each release carries the sdist
   and wheel. `mbsd` is also published to PyPI by `.github/workflows/publish.yml`

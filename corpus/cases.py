@@ -741,6 +741,101 @@ def spatial_cross_mechanism_result_rejected():
     return outcome(errors={"accepted_foreign_result": (0.0 if rejected else 1.0, 0.0)})
 
 
+# --- v0.9.9 additions -----------------------------------------------------------------
+
+
+@case("spatial.prismatic_incline", "spatial_constrained_dynamics", 3,
+      "closed form: s = g sin(alpha) t^2 / 2 down the slide; the rail reaction has no axial part",
+      {"solver": "simulate", "rtol": 1e-11, "atol": 1e-13, "samples": 11})
+def spatial_prismatic_incline():
+    """A block released on an inclined prismatic rail under gravity."""
+    m = Mechanism.spatial()
+    g = m.ground()
+    tilt = ROT((0.0, 1.0, 0.0), math.pi / 2 + 0.4)
+    block = m.body("block", mass=2.0, inertia=(0.1, 0.2, 0.3), pose=Pose3D((0.0, 0.0, 0.0), tilt))
+    m.prismatic(g, block, frame_i=Pose3D((0.0, 0.0, 0.0), tilt), name="rail")
+    t = np.linspace(0.0, 1.0, 11)
+    gravity = np.array((0.0, 0.0, -9.81))
+    result = m.simulate(t, gravity_world=tuple(gravity), rtol=1e-11, atol=1e-13)
+    axis = tilt.rotate((0.0, 0.0, 1.0))
+    along = float(gravity @ axis)
+    i = m._idx(block)
+    travel = (result.center_of_mass_position[:, i] - result.center_of_mass_position[0, i]) @ axis
+    return outcome(
+        errors={"travel_m": (float(np.max(np.abs(travel - 0.5 * along * t**2))), 1e-9),
+                "axial_reaction_N": (float(np.max(np.abs(result.reaction_force_world[:, i] @ axis))), 1e-9)},
+        values={"travel_end_m": float(travel[-1])},
+        check=m.check(result).passed,
+    )
+
+
+@case("spatial.prismatic_drive_effort", "spatial_drives", 3,
+      "slide force = m (s'' - g . axis) for a polynomial prismatic drive",
+      {"solver": "simulate", "rtol": 1e-11, "atol": 1e-13, "samples": 11})
+def spatial_prismatic_drive_effort():
+    """A carriage pushed up a tilted prismatic slide by a polynomial law."""
+    m = Mechanism.spatial()
+    g = m.ground()
+    tilt = ROT((1.0, 0.0, 0.0), -0.6)
+    carriage = m.body("carriage", mass=3.0, inertia=(0.1, 0.1, 0.1), pose=Pose3D((0.0, 0.0, 0.0), tilt))
+    slide = m.prismatic(g, carriage, frame_i=Pose3D((0.0, 0.0, 0.0), tilt), name="slide")
+    law = Polynomial((0.0, 0.1, 0.6, -0.2))
+    m.prismatic_drive(slide, law=law, name="push")
+    t = np.linspace(0.0, 1.0, 11)
+    gravity = np.array((0.0, 0.0, -9.81))
+    result = m.simulate(t, gravity_world=tuple(gravity), rtol=1e-11, atol=1e-13)
+    effort = np.asarray(m.drive_efforts(result)["push"]["effort"])
+    expected = 3.0 * (np.array([law.acceleration(x) for x in t]) - gravity @ tilt.rotate((0.0, 0.0, 1.0)))
+    return outcome(errors={"effort_N": (float(np.max(np.abs(effort - expected))), 1e-6)},
+                   values={"effort_end_N": float(effort[-1])},
+                   check=m.check(result).passed)
+
+
+@case("spatial.torque_pair_spring_damper", "spatial_interactions", 3,
+      "closed form: damped oscillator theta0 e^(-zeta wn t)(cos wd t + zeta wn / wd sin wd t)",
+      {"solver": "simulate", "rtol": 1e-11, "atol": 1e-13, "samples": 61})
+def spatial_torque_pair_spring_damper():
+    """A rotor on a hinge returned by a spring-damper torque pair with the ground."""
+    k, c, inertia, theta0 = 4.0, 0.12, 0.05, 0.3
+    m = Mechanism.spatial()
+    g = m.ground()
+    rotor = m.body("rotor", mass=1.0, inertia=(0.2, 0.2, inertia), pose=Pose3D((0.0, 0.0, 0.0), ROT((0.0, 0.0, 1.0), theta0)))
+    m.revolute(g, rotor, name="hinge")
+
+    def law(time, poses, velocities, omegas):
+        w, _, _, z = poses[1].rotation.as_array()
+        rate = (poses[1].rotation.to_rotation_matrix() @ omegas[1])[2]
+        return (0.0, 0.0, k * 2.0 * math.atan2(z, w) + c * rate)
+
+    t = np.linspace(0.0, 3.0, 61)
+    result = m.simulate(t, interactions=[m.pair_torque(g, rotor, law, name="spring")], rtol=1e-11, atol=1e-13)
+    angle = np.array([2.0 * math.atan2(p[1].rotation.z, p[1].rotation.w) for p in result.poses])
+    wn, zeta = math.sqrt(k / inertia), c / (2.0 * math.sqrt(k * inertia))
+    wd = wn * math.sqrt(1.0 - zeta**2)
+    exact = theta0 * np.exp(-zeta * wn * t) * (np.cos(wd * t) + zeta * wn / wd * np.sin(wd * t))
+    ground_moment = result.reaction_torque_body[:, 0, 2] + result.applied_torque_body[:, 0, 2]
+    return outcome(errors={"angle_rad": (float(np.max(np.abs(angle - exact))), 1e-7),
+                           "ground_moment_Nm": (float(np.max(np.abs(ground_moment))), 1e-8)},
+                   values={"angle_end_rad": float(angle[-1])},
+                   check=m.check(result).passed)
+
+
+@case("laws.tabulated_hold_envelope", "motion_laws", None,
+      "bound: pchip and linear stay within [min, max] of the samples; cubic overshoots",
+      {"samples": 20001})
+def laws_tabulated_hold_envelope():
+    """The sparse 1-degree hold of short #38 under each interpolation."""
+    from mbsd import Tabulated
+
+    times, values = (0.0, 0.05, 0.2, 5.0), (0.0, 1.0, 1.0, 1.0)
+    grid = np.linspace(0.0, 5.0, 20001)
+    sampled = {kind: np.array([Tabulated(times, values, interpolation=kind).value(x) for x in grid])
+               for kind in ("cubic", "pchip", "linear")}
+    excess = {kind: max(0.0, float(sampled[kind].max()) - 1.0, -float(sampled[kind].min())) for kind in sampled}
+    return outcome(errors={"pchip_excess": (excess["pchip"], 1e-15), "linear_excess": (excess["linear"], 1e-15)},
+                   values={"cubic_overshoot": excess["cubic"]})
+
+
 # --- schema fixtures from released versions --------------------------------------------
 
 

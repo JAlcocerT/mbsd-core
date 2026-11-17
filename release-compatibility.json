@@ -10,7 +10,8 @@
   "schemas": {
     "mbsd.planar.mechanism": {
       "emitted": 3,
-      "readable": [1, 2, 3],
+      "emitted_when_needed": {"4": "a tabulated law with interpolation pchip or linear"},
+      "readable": [1, 2, 3, 4],
       "validation": "structural_and_portability",
       "importable": true
     },
@@ -40,12 +41,14 @@
     },
     "mbsd.spatial.model": {
       "emitted": 4,
-      "readable": [1, 2, 3, 4],
+      "emitted_when_needed": {"5": "a prismatic joint or drive, or a tabulated law with interpolation pchip or linear"},
+      "readable": [1, 2, 3, 4, 5],
       "validation": {
         "1": "header_only",
         "2": "structural_and_semantic",
         "3": "structural_and_semantic",
-        "4": "structural_and_semantic"
+        "4": "structural_and_semantic",
+        "5": "structural_and_semantic"
       },
       "importable": true
     },
@@ -76,8 +79,8 @@
       "status": "deprecated_entry_point"
     },
     "mbsd.spatial.constrained_rigid_body_dynamic_result": {
-      "emitted": 3,
-      "readable": [1, 2, 3],
+      "emitted": 4,
+      "readable": [1, 2, 3, 4],
       "validation": "structural_and_semantic",
       "capability": "constrained_spatial_rigid_body_dynamics",
       "producer": "SpatialMechanism.simulate"

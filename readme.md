@@ -18,8 +18,9 @@ and CAD-specific integrations remain separate while the API stabilizes.
 Portable JSON and CSV exports support downstream applications and neutral CAD
 handoffs.
 
-**0.9.9 is the 1.0 release candidate** (0.9.8 with no API or schema change).
-Its public surface is frozen and
+**0.9.9 is the 1.0 release candidate.** It reopened the 0.9.8 freeze to add
+five capabilities measured in the vehicle studies (see "Additions in 0.9.9"
+below); everything written for 0.9.8 runs unchanged. Its public surface is frozen and
 classified (`mbsd.api_surface()`; see [STABILITY.md](STABILITY.md) for the
 stable / experimental / deprecated classes, the versioning, deprecation and
 schema policies, compatibility tables and migration notes). The candidate
@@ -256,6 +257,53 @@ loads.frame["moment"]                                 # ~0: the sets cancel
   Baumgarte stabilization terms.
 - Spatial tabulated drives can be checked at their own end points: the
   drive-derivative check uses one-sided differences at the table's edges.
+
+### Additions in 0.9.9 (candidate)
+
+```python
+import numpy as np
+from mbsd import Mechanism, Polynomial, Tabulated
+from mbsd.spatial import Pose3D, Quaternion
+
+m = Mechanism.spatial()
+ground = m.ground()
+axis_y = Pose3D((0.0, 0.0, 0.0), Quaternion.from_axis_angle((1.0, 0.0, 0.0), -np.pi / 2))
+rack = m.body("rack", mass=3.0, inertia=(0.1, 0.01, 0.1))
+slide = m.prismatic(ground, rack, frame_i=axis_y, frame_j=axis_y, name="rack")
+m.prismatic_drive(slide, law=Tabulated((0.0, 0.2, 2.0), (0.0, 0.03, 0.03), interpolation="pchip"))
+wheel = m.body("wheel", mass=1.0, inertia=(0.1, 0.1, 0.2), pose=Pose3D((1.0, 0.0, 0.0), Quaternion.identity()))
+m.revolute(ground, wheel, frame_i=Pose3D((1.0, 0.0, 0.0), Quaternion.identity()), name="spindle")
+# w holds body-frame angular velocities, one row per body: w[2, 2] is the wheel's spin.
+damper = m.pair_torque(ground, wheel, lambda t, poses, v, w: (0.0, 0.0, 0.02 * w[2, 2]), name="damper")
+result = m.simulate(np.linspace(0.0, 2.0, 41), interactions=[damper], gravity_world=(0.0, 0.0, -9.81))
+m.drive_efforts(result)["prismatic-drive-0"]["effort"]   # rack force along its axis (N)
+```
+
+- `prismatic(body_i, body_j, frame_i=, frame_j=)`: frame j slides along frame
+  i's local Z with no relative rotation (5 rows, analytic Jacobian).
+  `prismatic_drive(joint, law=)` prescribes the slide; `drive_efforts`
+  reports its axial force on body j. Models with one are written as spatial
+  model v5.
+- `pair_torque(body_i, body_j, torque_on_i_world)`: an equal-and-opposite
+  torque between two bodies (a damper or spring across a hinge, a motor and
+  its housing), passed in `simulate(interactions=...)` with force pairs; the
+  result carries `interaction_torque_world`.
+- `Tabulated(..., interpolation="pchip" | "linear")`: tables that never leave
+  the range of the samples around `t`, for held or stepped inputs. `"cubic"`
+  stays the default and can overshoot between sparse samples.
+- `simulate(constraint_bias="central")` is the new default: one central
+  difference for the constraint term `Jdot*u` instead of a Richardson pair,
+  about half the cost per evaluation on a full-car model. Pass
+  `"richardson"` to reproduce 0.9.8 results to the last digits.
+- Experimental: `stateful_force(name, state0, rate=, load=, stored_energy=,
+  dissipated_power=)` builds a force element with its own state (tyre
+  relaxation, Maxwell dampers, hydraulic pressure, an integral controller),
+  integrated with the bodies through `simulate(elements=...)`. Results carry
+  `element_states`, `element_power` and the stored and dissipated energy, and
+  `check()` closes the energy balance when every element reports both.
+- Results are written as `mbsd.spatial.constrained_rigid_body_dynamic_result`
+  v4. A model that uses none of these features is written exactly as 0.9.8
+  wrote it.
 
 ### Sign conventions and load semantics
 
@@ -622,7 +670,9 @@ The handoff schemas available since `0.4.0` are:
   `relative_to` on relative drives.
 
 `0.9.8` emits `mbsd.planar.mechanism` v3, which adds `gear` and `rack`
-entries and `relative_to` on theta drives; readers accept v1-v3. `0.9.7`
+entries and `relative_to` on theta drives. `0.9.9` writes v4 only for a model
+with a non-cubic tabulated law (`interpolation` on the law) and v3 otherwise;
+readers accept v1-v4. `0.9.7`
 added v2 (`point_on_line` joints and `distance_drive` entries). Older readers
 reject newer versions instead of silently dropping constraints. Dynamic
 result payloads now include accelerations (`coordinates.a`, `ax`/`ay`/`alpha`).

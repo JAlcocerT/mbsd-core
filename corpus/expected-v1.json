@@ -1,5 +1,29 @@
 {
  "cases": {
+  "laws.tabulated_hold_envelope": {
+   "check": null,
+   "description": "The sparse 1-degree hold of short #38 under each interpolation.",
+   "dimension": null,
+   "errors": {
+    "linear_excess": {
+     "bound": 1e-15,
+     "value": 0.0
+    },
+    "pchip_excess": {
+     "bound": 1e-15,
+     "value": 0.0
+    }
+   },
+   "family": "motion_laws",
+   "id": "laws.tabulated_hold_envelope",
+   "reference": "bound: pchip and linear stay within [min, max] of the samples; cubic overshoots",
+   "settings": {
+    "samples": 20001
+   },
+   "values": {
+    "cubic_overshoot": 342.0984693725002
+   }
+  },
   "planar.baumgarte_drift": {
    "check": true,
    "description": "Double pendulum: Baumgarte stabilization keeps the constraint drift small.",
@@ -641,6 +665,56 @@
     "reaction_force_z_N": -5.000000000000001
    }
   },
+  "spatial.prismatic_drive_effort": {
+   "check": true,
+   "description": "A carriage pushed up a tilted prismatic slide by a polynomial law.",
+   "dimension": 3,
+   "errors": {
+    "effort_N": {
+     "bound": 1e-06,
+     "value": 1.7763568394002505e-14
+    }
+   },
+   "family": "spatial_drives",
+   "id": "spatial.prismatic_drive_effort",
+   "reference": "slide force = m (s'' - g . axis) for a polynomial prismatic drive",
+   "settings": {
+    "atol": 1e-13,
+    "rtol": 1e-11,
+    "samples": 11,
+    "solver": "simulate"
+   },
+   "values": {
+    "effort_end_N": 24.289627146791847
+   }
+  },
+  "spatial.prismatic_incline": {
+   "check": true,
+   "description": "A block released on an inclined prismatic rail under gravity.",
+   "dimension": 3,
+   "errors": {
+    "axial_reaction_N": {
+     "bound": 1e-09,
+     "value": 2.2031333689970986e-14
+    },
+    "travel_m": {
+     "bound": 1e-09,
+     "value": 8.881784197001252e-16
+    }
+   },
+   "family": "spatial_constrained_dynamics",
+   "id": "spatial.prismatic_incline",
+   "reference": "closed form: s = g sin(alpha) t^2 / 2 down the slide; the rail reaction has no axial part",
+   "settings": {
+    "atol": 1e-13,
+    "rtol": 1e-11,
+    "samples": 11,
+    "solver": "simulate"
+   },
+   "values": {
+    "travel_end_m": 1.910096969023932
+   }
+  },
   "spatial.redundant_bearing_rejected": {
    "check": null,
    "description": "Cardan shaft with a second revolute bearing: redundant, rejected by name.",
@@ -789,14 +863,41 @@
     "solver": "simulate"
    },
    "values": {}
+  },
+  "spatial.torque_pair_spring_damper": {
+   "check": true,
+   "description": "A rotor on a hinge returned by a spring-damper torque pair with the ground.",
+   "dimension": 3,
+   "errors": {
+    "angle_rad": {
+     "bound": 1e-07,
+     "value": 5.428366089965664e-12
+    },
+    "ground_moment_Nm": {
+     "bound": 1e-08,
+     "value": 0.0
+    }
+   },
+   "family": "spatial_interactions",
+   "id": "spatial.torque_pair_spring_damper",
+   "reference": "closed form: damped oscillator theta0 e^(-zeta wn t)(cos wd t + zeta wn / wd sin wd t)",
+   "settings": {
+    "atol": 1e-13,
+    "rtol": 1e-11,
+    "samples": 61,
+    "solver": "simulate"
+   },
+   "values": {
+    "angle_end_rad": 0.002029534737319198
+   }
   }
  },
  "provenance": {
-  "mbsd": "0.9.8",
+  "mbsd": "0.9.9",
   "numpy": "2.4.6",
-  "platform": "Linux-7.0.0-42-generic-x86_64-with-glibc2.39",
+  "platform": "Linux-7.0.0-43-generic-x86_64-with-glibc2.39",
   "python": "3.13.12",
-  "recorded": "2026-11-08",
+  "recorded": "2026-11-17",
   "scipy": "1.17.1",
   "value_atol": 1e-12,
   "value_rtol": 1e-06

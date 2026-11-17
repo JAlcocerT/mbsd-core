@@ -599,3 +599,29 @@ def test_tyre_relaxation_as_a_state_avoids_the_stiff_contact_patch_body():
     assert np.max(np.abs(body_model.linear_velocity[:, 0, 1] - exact[:, 0])) < 2e-2
     ratio = body_model.provenance["rhs_evaluations"] / state.provenance["rhs_evaluations"]
     assert ratio > 5.0, ratio
+
+
+# --- Published JSON Schemas ---------------------------------------------------
+
+from pathlib import Path  # noqa: E402
+
+SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
+
+
+def test_published_schemas_describe_the_new_payloads():
+    m, joint, axis = _incline(drive=Polynomial((0.0, 0.2)))
+    model = json.loads(json.dumps(m.to_dict()))
+    schema = json.loads((SCHEMAS / "mbsd.spatial.model-v5.schema.json").read_text())
+    assert model["schema_version"] == schema["properties"]["schema_version"]["const"] == 5
+    assert set(schema["required"]) <= model.keys()
+    assert set(schema["$defs"]["prismatic"]["allOf"][1]["required"]) <= model["joints"][0].keys()
+
+    free, body = _free_body()
+    result = free.simulate(np.linspace(0.0, 0.2, 3), elements=[_maxwell(free, body, 50.0, 4.0)])
+    payload = json.loads(json.dumps(free.constrained_result_to_dict(result)))
+    schema = json.loads((SCHEMAS / "mbsd.spatial.constrained-result-v4.schema.json").read_text())
+    assert payload["schema_version"] == schema["properties"]["schema_version"]["const"] == 4
+    assert set(schema["required"]) <= payload.keys()
+    assert set(schema["$defs"]["statefulElement"]["required"]) <= payload["stateful_elements"][0].keys()
+    kinds = set(schema["$defs"]["layoutRow"]["properties"]["kind"]["enum"])
+    assert {"prismatic", "prismatic_drive"} <= kinds
