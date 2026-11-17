@@ -43,7 +43,7 @@ corpus grows to 32 cases.
   `v0.9.9` is tagged on a passing tree.
 - **Distribution.** GitHub releases are the main channel: the readme documents
   installing a tagged release with pip, and each release carries the sdist
-  and wheel. `mbsd` is also published to PyPI by `.github/workflows/publish.yml`
+  and wheel. `mbsd` is also published to PyPI by `.github/workflows/workflow.yml`
   on a `vX.Y.Z` tag (trusted publishing, after `scripts/qualify_release.sh`
   passes on that commit). The manual TestPyPI workflow and the upload dry run
   in the qualification script are removed.

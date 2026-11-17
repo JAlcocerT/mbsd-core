@@ -3,7 +3,7 @@ name: publish
 # Runs when a release tag (vX.Y.Z) is pushed: qualifies that exact commit,
 # builds the sdist and wheel, and publishes them to PyPI with trusted
 # publishing (no token). Requires a "pypi" environment in this repository and
-# a trusted publisher for JAlcocerT/mbsd-core (workflow publish.yml,
+# a trusted publisher for JAlcocerT/mbsd-core (workflow workflow.yml,
 # environment pypi) on pypi.org.
 #
 # GitHub releases are the main distribution channel; the release itself is

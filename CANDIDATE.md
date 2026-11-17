@@ -39,7 +39,7 @@ the vehicle studies (`mbsd-freecad-shorts/0-9-9-ideas/`).
 0.9.9 also fixes release hygiene: the `v0.9.8` tags predate the test-only
 fixes logged as entries #2 and #3, so those commits did not pass CI; `v0.9.9`
 is tagged on commits where every gate passes. It is the first release
-published to PyPI (through `.github/workflows/publish.yml`, trusted
+published to PyPI (through `.github/workflows/workflow.yml`, trusted
 publishing). GitHub releases remain the main distribution channel.
 
 ## Gates
