@@ -24,6 +24,11 @@ if TYPE_CHECKING:
 
 CONSTRAINED_RESULT_SCHEMA = "mbsd.spatial.constrained_rigid_body_dynamic_result"
 CONSTRAINED_RESULT_SCHEMA_VERSION = 4
+CONSTRAINT_BIAS_MODES = ("central", "richardson")
+_JACOBIAN_RATE = {
+    "central": "speed_scaled_central_directional_finite_difference",
+    "richardson": "speed_scaled_central_richardson_directional_finite_difference",
+}
 SUPPORTED_CONSTRAINED_RESULT_SCHEMA_VERSIONS = (1, 2, 3, 4)
 
 
@@ -127,6 +132,7 @@ def simulate_constrained_rigid_bodies(
     rtol: float = 1e-9,
     atol: float = 1e-11,
     max_evaluations: int | None = None,
+    constraint_bias: str = "central",
 ) -> ConstrainedRigidBodyDynamicsResult:
     """Integrate rigid bodies with optional spherical, fixed, revolute, parallel-axes
     joints and coordinate / revolute drives. With no constraints the bodies are free.
@@ -145,6 +151,8 @@ def simulate_constrained_rigid_bodies(
             raise ValueError(f"{name} must be {'non-negative' if allow_zero else 'positive'} and finite")
     if method not in {"RK45", "DOP853", "Radau"}:
         raise ValueError("method must be one of: RK45, DOP853, Radau")
+    if constraint_bias not in CONSTRAINT_BIAS_MODES:
+        raise ValueError(f"constraint_bias must be one of: {', '.join(CONSTRAINT_BIAS_MODES)}")
     count = mechanism.nbody
     masses = np.asarray([body.mass for body in mechanism._bodies])
     gravity = _vector(gravity_world, "gravity_world")
@@ -241,17 +249,19 @@ def simulate_constrained_rigid_bodies(
             torque[pair.body_j] -= rotations[pair.body_j].T @ value
         return force, torque, interaction_forces, interaction_torques
 
-    def acceleration(ti, state):
+    def acceleration(ti, state, full=True):
         com, quaternion, velocity, omega = unpack(state)
         quaternion = np.asarray([_normalized_quaternion(value) for value in quaternion])
         pose_values = state_poses(com, quaternion)
         u = np.concatenate((velocity, omega), axis=1).reshape(-1)
         jacobian = _generalized_jacobian(mechanism, pose_values, ti)
         ct = mechanism.constraint_time_derivative(pose_values, ti)
-        bias = _constraint_bias(mechanism, pose_values, ti, velocity, omega)
-        position = mechanism.constraint_residual(pose_values, ti)
-        velocity_residual = jacobian @ u + ct
+        bias = _constraint_bias(mechanism, pose_values, ti, velocity, omega, constraint_bias)
         omega_stab = float(stabilization_frequency)
+        # The position residual only enters the right-hand side through
+        # stabilization; it is always evaluated for the stored samples.
+        position = mechanism.constraint_residual(pose_values, ti) if (full or omega_stab) else 0.0
+        velocity_residual = jacobian @ u + ct
         gamma = -bias - 2.0 * omega_stab * velocity_residual - omega_stab**2 * position
         force, torque, interaction_forces, interaction_torques = loads_at(ti, pose_values, velocity, omega)
         generalized = np.concatenate((force, torque - np.cross(omega, np.einsum("bij,bj->bi", inertias, omega))), axis=1).reshape(-1)
@@ -276,7 +286,7 @@ def simulate_constrained_rigid_bodies(
                 remediation="Loosen tolerances, shorten the time span, or raise max_evaluations.",
             )
         _, quaternion, velocity, omega = unpack(state)
-        generalized_acceleration, *_ = acceleration(ti, state)
+        generalized_acceleration, *_ = acceleration(ti, state, full=False)
         acceleration_blocks = generalized_acceleration.reshape(count, 6)
         derivative = np.zeros((count, 13))
         derivative[:, :3] = velocity
@@ -351,6 +361,10 @@ def simulate_constrained_rigid_bodies(
         "stabilization_frequency": float(stabilization_frequency),
         "sample_projection": bool(project_samples and rows),
     }
+    if constraint_bias != "richardson":
+        # Richardson was the only (implicit) mode before schema v4, so a
+        # Richardson run keeps the identity it had then.
+        simulation_payload["constraint_bias"] = constraint_bias
     return ConstrainedRigidBodyDynamicsResult(
         t=times, poses=tuple(pose_history), center_of_mass_position=states[:, :, :3],
         linear_velocity=states[:, :, 7:10], angular_velocity_body=states[:, :, 10:13],
@@ -365,7 +379,7 @@ def simulate_constrained_rigid_bodies(
         model_id=mechanism.model_id(),
         excitation_id=excitation_id, simulation_id=_identity(simulation_payload),
         success=True, message="converged",
-        provenance=MappingProxyType({"solver": "scipy.solve_ivp", "method": method, "rtol": float(rtol), "atol": float(atol), "constraint_tolerance": float(constraint_tolerance), "stabilization_frequency": float(stabilization_frequency), "sample_projection": bool(project_samples and rows), "initial_position_projection": bool(rows), "rhs_evaluations": evaluations, "multiplier_equation": "M*a + J.T*lambda = applied_generalized_force", "physical_reaction": "-J.T*lambda", "jacobian": "analytic_position_transformed_to_com_body_velocity_basis", "jacobian_rate": "speed_scaled_central_richardson_directional_finite_difference", "gravity_world": tuple(gravity.tolist()), "load_descriptors": tuple(MappingProxyType(value.as_dict()) for value in load_values), "interaction_descriptors": tuple(MappingProxyType(value.as_dict()) for value in interaction_values), "torque_pair_descriptors": tuple(MappingProxyType(value.as_dict()) for value in torque_values), "drive_samples": tuple(MappingProxyType(value) for value in drive_samples)}),
+        provenance=MappingProxyType({"solver": "scipy.solve_ivp", "method": method, "rtol": float(rtol), "atol": float(atol), "constraint_tolerance": float(constraint_tolerance), "stabilization_frequency": float(stabilization_frequency), "sample_projection": bool(project_samples and rows), "initial_position_projection": bool(rows), "rhs_evaluations": evaluations, "multiplier_equation": "M*a + J.T*lambda = applied_generalized_force", "physical_reaction": "-J.T*lambda", "jacobian": "analytic_position_transformed_to_com_body_velocity_basis", "jacobian_rate": _JACOBIAN_RATE[constraint_bias], "constraint_bias": constraint_bias, "gravity_world": tuple(gravity.tolist()), "load_descriptors": tuple(MappingProxyType(value.as_dict()) for value in load_values), "interaction_descriptors": tuple(MappingProxyType(value.as_dict()) for value in interaction_values), "torque_pair_descriptors": tuple(MappingProxyType(value.as_dict()) for value in torque_values), "drive_samples": tuple(MappingProxyType(value) for value in drive_samples)}),
         capabilities=constrained_capabilities(),
         interaction_torque_world=interaction_torque,
     )
@@ -606,7 +620,14 @@ def _generalized_jacobian(mechanism, poses, t):
     return pose_jacobian @ transform
 
 
-def _constraint_bias(mechanism, poses, t, velocity, omega):
+def _constraint_bias(mechanism, poses, t, velocity, omega, mode="central"):
+    """Return ``Jdot*u`` plus the explicit second time derivative of the drive laws.
+
+    ``Jdot*u`` is a directional central difference of the generalized
+    Jacobian along the current motion. ``"central"`` uses one difference (two
+    Jacobian builds); ``"richardson"`` extrapolates two of them (four builds),
+    the 0.9.8 behaviour, for reference-accuracy runs.
+    """
     rate = max(1.0, _norm(velocity), _norm(omega))
     step = min(1e-4, max(1e-8, 1e-5 / rate))
 
@@ -633,9 +654,12 @@ def _constraint_bias(mechanism, poses, t, velocity, omega):
         )
         return ((plus - minus) / (2.0 * value)) @ u
 
-    coarse = central(step)
-    fine = central(step / 2.0)
-    jdot_u = (4.0 * fine - coarse) / 3.0
+    if mode == "central":
+        jdot_u = central(step)
+    else:
+        coarse = central(step)
+        fine = central(step / 2.0)
+        jdot_u = (4.0 * fine - coarse) / 3.0
     return jdot_u + mechanism.constraint_second_time_derivative(poses, t)
 
 

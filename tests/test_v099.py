@@ -239,3 +239,70 @@ def test_torque_pair_payload_round_trips_and_rejects_tampering():
     tampered["interaction_torque_world"][2][0][1] = 0.2
     with pytest.raises(ValueError, match="excitation_id"):
         validate_constrained_result_payload(tampered)
+
+
+# --- 1. Cheaper constraint bias -----------------------------------------------
+
+from mbsd import Polynomial  # noqa: E402
+from mbsd.spatial.constrained import _constraint_bias  # noqa: E402
+
+
+def _every_joint_kind():
+    m = Mechanism.spatial()
+    ground = m.ground()
+    tilt = Quaternion.from_axis_angle((1.0, 1.0, 0.0), 0.4)
+    a = m.body("a", mass=1.5, inertia=(0.1, 0.2, 0.25), center_of_mass=(0.05, 0.0, 0.02))
+    b = m.body("b", mass=1.0, inertia=(0.05, 0.06, 0.07), center_of_mass=(0.0, 0.1, 0.0))
+    c = m.body("c", mass=0.7, inertia=(0.03, 0.04, 0.05))
+    d = m.body("d", mass=0.5, inertia=(0.02, 0.02, 0.03))
+    m.revolute(ground, a, frame_i=Pose3D((0.0, 0.0, 0.1), tilt), name="hinge")
+    m.spherical(a, b, point_i=(0.3, 0.0, 0.0), point_j=(0.0, -0.2, 0.0), name="ball")
+    m.fixed(b, c, frame_i=Pose3D((0.1, 0.1, 0.0), tilt), name="weld")
+    m.parallel_axes(ground, d, name="keep")
+    m.revolute_drive("hinge", law=Polynomial((0.0, 0.5, 0.3)), name="spin")
+    m.coordinate_drive(d, "x", law=Polynomial((0.0, 0.2, -0.4, 0.1)), name="push")
+    return m
+
+
+def test_central_bias_agrees_with_richardson_for_every_joint_kind():
+    m = _every_joint_kind()
+    rng = np.random.default_rng(3)
+    for _ in range(20):
+        poses = tuple(
+            Pose3D(rng.normal(size=3) * 0.3, Quaternion.from_axis_angle(rng.normal(size=3), rng.uniform(-2.5, 2.5)))
+            for _ in range(m.nbody)
+        )
+        velocity, omega = rng.normal(size=(m.nbody, 3)) * 2.0, rng.normal(size=(m.nbody, 3)) * 5.0
+        t = float(rng.uniform(0.0, 2.0))
+        central = _constraint_bias(m, poses, t, velocity, omega, "central")
+        richardson = _constraint_bias(m, poses, t, velocity, omega, "richardson")
+        scale = max(1.0, float(np.max(np.abs(richardson))))
+        assert np.max(np.abs(central - richardson)) <= 1e-6 * scale
+
+
+def test_both_bias_modes_give_the_same_motion_and_are_recorded():
+    m = _every_joint_kind()
+    times = np.linspace(0.0, 0.5, 6)
+    central = m.simulate(times, gravity_world=(0.0, 0.0, -9.81), rtol=1e-10, atol=1e-12)
+    reference = m.simulate(times, gravity_world=(0.0, 0.0, -9.81), rtol=1e-10, atol=1e-12, constraint_bias="richardson")
+    assert np.max(np.abs(central.center_of_mass_position - reference.center_of_mass_position)) < 1e-7
+    assert np.max(np.abs(central.multipliers - reference.multipliers)) < 1e-5 * max(1.0, np.max(np.abs(reference.multipliers)))
+    assert central.provenance["constraint_bias"] == "central"
+    assert reference.provenance["constraint_bias"] == "richardson"
+    assert central.simulation_id != reference.simulation_id
+    assert m.check(central).passed
+    for result in (central, reference):
+        validate_constrained_result_payload(json.loads(json.dumps(m.constrained_result_to_dict(result))))
+
+
+def test_unknown_bias_mode_is_rejected():
+    with pytest.raises(ValueError, match="constraint_bias"):
+        _two_free_bodies()[0].simulate(np.linspace(0.0, 0.1, 3), constraint_bias="analytic")
+
+
+def test_counted_rows_match_the_evaluated_residual_for_every_joint_kind():
+    m = _every_joint_kind()
+    poses = m._initial_poses()
+    assert m._constraint_row_count() == len(m.constraint_residual(poses, 0.3))
+    assert len(m.constraint_time_derivative(poses, 0.3)) == len(m.constraint_residual(poses, 0.3))
+    assert len(m.constraint_second_time_derivative(poses, 0.3)) == len(m.constraint_residual(poses, 0.3))

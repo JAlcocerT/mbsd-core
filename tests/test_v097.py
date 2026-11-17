@@ -344,12 +344,13 @@ def _as_v3(payload):
     v3["capabilities"].pop("torque_pairs")
     v3.pop("interaction_torque_world")
     v3["provenance"].pop("torque_pair_descriptors")
+    assert v3["provenance"].pop("constraint_bias") == "richardson", "v3 runs used the Richardson bias"
     return v3
 
 
 def test_constrained_result_v3_payload_is_strict_and_v2_stays_readable():
     mechanism = _driven_disc(ConstantSpeed(rate=2.0))
-    result = mechanism.simulate(np.linspace(0.0, 0.1, 4))
+    result = mechanism.simulate(np.linspace(0.0, 0.1, 4), constraint_bias="richardson")
     # 0.9.9 emits v4; the same run written as v3 must stay readable and strict.
     payload = _as_v3(mechanism.constrained_result_to_dict(result))
     assert payload["schema_version"] == 3
@@ -365,7 +366,7 @@ def test_constrained_result_v3_payload_is_strict_and_v2_stays_readable():
     g = plain.ground()
     bob = plain.body("bob", pose=Pose3D(translation=(0.0, -1.0, 0.0)))
     plain.spherical(g, bob, point_j=(0.0, 1.0, 0.0), name="pivot")
-    v2 = _as_v3(plain.constrained_result_to_dict(plain.simulate(np.linspace(0.0, 0.1, 4), gravity_world=(0, -9.81, 0))))
+    v2 = _as_v3(plain.constrained_result_to_dict(plain.simulate(np.linspace(0.0, 0.1, 4), gravity_world=(0, -9.81, 0), constraint_bias="richardson")))
     v2["schema_version"] = 2
     v2.pop("drive_efforts")
     for key in ("orientation_primitives", "drive_kinds", "drive_coordinates", "redundant_constraints", "unconstrained_bodies"):

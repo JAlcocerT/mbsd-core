@@ -109,6 +109,8 @@ def validate_constrained_payload_v2(
         "stabilization_frequency": float(provenance["stabilization_frequency"]),
         "sample_projection": provenance["sample_projection"],
     }
+    if schema_version >= 4 and provenance["constraint_bias"] != "richardson":
+        simulation_payload["constraint_bias"] = provenance["constraint_bias"]
     if payload["simulation_id"] != _identity(simulation_payload):
         raise ValueError("simulation_id does not match constrained run configuration")
     if schema_version >= 3:
@@ -177,7 +179,12 @@ def _provenance(value, schema_version=2):
         raise ValueError("constrained projection provenance is invalid")
     if value["multiplier_equation"] != "M*a + J.T*lambda = applied_generalized_force" or value["physical_reaction"] != "-J.T*lambda":
         raise ValueError("constrained reaction provenance is invalid")
-    if value["jacobian_rate"] != "speed_scaled_central_richardson_directional_finite_difference":
+    rates = {
+        "central": "speed_scaled_central_directional_finite_difference",
+        "richardson": "speed_scaled_central_richardson_directional_finite_difference",
+    }
+    mode = value.get("constraint_bias", "richardson") if schema_version >= 4 else "richardson"
+    if mode not in rates or value["jacobian_rate"] != rates[mode]:
         raise ValueError("constrained Jacobian-rate provenance is invalid")
     gravity = _vector(value["gravity_world"], "provenance.gravity_world").tolist()
     result = dict(value)
@@ -186,6 +193,8 @@ def _provenance(value, schema_version=2):
         if not isinstance(value[name], list):
             raise ValueError(f"provenance.{name} must be a list")
     if schema_version >= 4:
+        if value.get("constraint_bias") not in rates:
+            raise ValueError("provenance.constraint_bias is invalid")
         descriptors = value.get("torque_pair_descriptors")
         if not isinstance(descriptors, list) or any(
             not isinstance(item, Mapping) or item.get("torque_pair") != "equal_and_opposite" or item.get("frame") != "world"

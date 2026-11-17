@@ -70,6 +70,7 @@ RESULT_SCHEMA = "mbsd.spatial.kinematic_result"
 RESULT_SCHEMA_VERSION = 1
 DRIVE_DERIVATIVE_ATOL = 1e-7
 DRIVE_DERIVATIVE_RTOL = 1e-5
+_JOINT_ROWS = {SphericalJoint3D: 3, FixedJoint3D: 6, RevoluteJoint3D: 5, ParallelAxesJoint3D: 2}
 
 
 @dataclass(frozen=True)
@@ -734,6 +735,7 @@ class SpatialMechanism:
         atol: float = 1e-11,
         max_steps: int = DEFAULT_MAX_STEPS,
         max_evaluations: int | None = None,
+        constraint_bias: str = "central",
     ) -> ConstrainedRigidBodyDynamicsResult:
         """Integrate six-DOF rigid-body dynamics for any joint set.
 
@@ -745,6 +747,12 @@ class SpatialMechanism:
         too) or dicts keyed by body name or handle; omitted bodies start at
         rest. Use ``consistent_velocities`` to complete a partial
         specification.
+
+        ``constraint_bias`` sets how the constraint acceleration term
+        ``Jdot*u`` is differenced: ``"central"`` (default since 0.9.9, two
+        Jacobian builds per evaluation) or ``"richardson"`` (four builds,
+        the 0.9.8 behaviour) for reference-accuracy runs. The choice is
+        recorded in the result provenance and identity.
         """
         times = np.asarray(t, dtype=float)
         check_steps(np.atleast_1d(times), max_steps)
@@ -756,7 +764,7 @@ class SpatialMechanism:
             inertia_tensors_body=inertia_tensors_body,
             stabilization_frequency=stabilization_frequency, project_samples=project_samples,
             constraint_tolerance=constraint_tolerance, method=method, rtol=rtol, atol=atol,
-            max_evaluations=max_evaluations,
+            max_evaluations=max_evaluations, constraint_bias=constraint_bias,
         )
 
     def consistent_velocities(
@@ -1286,10 +1294,8 @@ class SpatialMechanism:
         self, poses: Iterable[Pose3D], t: float = 0.0
     ) -> np.ndarray:
         poses = self._validate_poses(poses)
-        values = np.zeros(len(self.constraint_residual(poses, t)))
-        offset = (6 if self._ground is not None else 0) + sum(
-            len(joint.residual(poses)) for joint in self._joints
-        )
+        values = np.zeros(self._constraint_row_count())
+        offset = self._joint_row_offset()
         for index, drive in enumerate(self._drives):
             values[offset + index] = -_finite_scalar(drive.velocity(t), "drive velocity")
         offset += len(self._drives)
@@ -1302,16 +1308,23 @@ class SpatialMechanism:
     ) -> np.ndarray:
         """Return the explicit second time derivative of constraint laws."""
         poses = self._validate_poses(poses)
-        values = np.zeros(len(self.constraint_residual(poses, t)))
-        offset = (6 if self._ground is not None else 0) + sum(
-            len(joint.residual(poses)) for joint in self._joints
-        )
+        values = np.zeros(self._constraint_row_count())
+        offset = self._joint_row_offset()
         for index, drive in enumerate(self._drives):
             values[offset + index] = -drive.acceleration_value(t)
         offset += len(self._drives)
         for index, drive in enumerate(self._revolute_drives):
             values[offset + index] = -_finite_scalar(drive.law.acceleration(t), "drive acceleration")
         return values
+
+    def _joint_row_offset(self) -> int:
+        """Rows before the drive rows: ground plus every joint (counted, not evaluated)."""
+        return (6 if self._ground is not None else 0) + sum(
+            _JOINT_ROWS[type(joint)] for joint in self._joints
+        )
+
+    def _constraint_row_count(self) -> int:
+        return self._joint_row_offset() + len(self._drives) + len(self._revolute_drives)
 
     def model_diagnostics(
         self, poses: Iterable[Pose3D] | None = None, t: float = 0.0
