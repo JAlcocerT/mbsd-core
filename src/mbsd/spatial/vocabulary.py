@@ -14,8 +14,10 @@ import numpy as np
 
 ArrayLike3 = Iterable[float]
 SPATIAL_MODEL_SCHEMA = "mbsd.spatial.model"
-SPATIAL_MODEL_SCHEMA_VERSION = 4
-SUPPORTED_SPATIAL_MODEL_SCHEMA_VERSIONS = (1, 2, 3, 4)
+# The newest spatial-model version. v5 is emitted only when a model needs a
+# v5 feature (a non-cubic tabulated law); every other model is written as v4.
+SPATIAL_MODEL_SCHEMA_VERSION = 5
+SUPPORTED_SPATIAL_MODEL_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
 
 
 @dataclass(frozen=True)
@@ -444,10 +446,18 @@ class SpatialModel:
             metadata={**self.metadata, **metadata},
         )
 
+    def schema_version(self) -> int:
+        """The oldest spatial-model version that can express this model."""
+        from ..planar.laws import uses_non_cubic_tables
+
+        if uses_non_cubic_tables(_json_ready(self.metadata)):
+            return 5
+        return 4
+
     def as_dict(self) -> dict[str, Any]:
         return {
             "schema": SPATIAL_MODEL_SCHEMA,
-            "schema_version": SPATIAL_MODEL_SCHEMA_VERSION,
+            "schema_version": self.schema_version(),
             "mbsd_version": _package_version(),
             "status": "experimental",
             "capabilities": {
@@ -642,6 +652,10 @@ def _validate_spatial_model_v2(payload: Mapping[str, Any], schema_version: int) 
             for item in payload["joints"]
         ):
             raise ValueError("parallel_axes joints require spatial model schema_version 4")
+        from ..planar.laws import uses_non_cubic_tables
+
+        if schema_version <= 4 and uses_non_cubic_tables(metadata):
+            raise ValueError("tabulated interpolation other than cubic requires spatial model schema_version 5")
         joints = tuple(
             _joint_from_payload(item, index)
             for index, item in enumerate(payload["joints"])

@@ -19,6 +19,7 @@ from .builder import (
 )
 from .forces import Spring
 from .kinematics import point_acceleration, point_position, point_velocity
+from .laws import uses_non_cubic_tables
 from .model import MBody
 
 
@@ -26,8 +27,10 @@ SCHEMA_VERSION = 1
 # v2 adds point-on-line joints and distance drives; v0.9.6 readers reject it
 # instead of silently dropping those constraints. v3 adds gear and rack meshes
 # and relative theta drives (``relative_to``).
-MECHANISM_SCHEMA_VERSION = 3
-READABLE_MECHANISM_SCHEMA_VERSIONS = (1, 2, 3)
+# v4 adds the optional ``interpolation`` of tabulated laws. It is emitted only
+# when a model uses a non-cubic table; every other model is still written as v3.
+MECHANISM_SCHEMA_VERSION = 4
+READABLE_MECHANISM_SCHEMA_VERSIONS = (1, 2, 3, 4)
 # v2 adds distance drives, a drive kind, and the user-constraint block.
 # v3 adds the mesh block (gear / rack efforts) and relative drives.
 JOINT_LOADS_SCHEMA_VERSION = 3
@@ -81,10 +84,10 @@ def mechanism_to_dict(
         and all(load.portable for load in loads)
         and not (mbody.leva_joints or mbody.gear_joints)
     )
-    return {
+    payload = {
         "schema": "mbsd.planar.mechanism",
         "portable": portable,
-        "schema_version": MECHANISM_SCHEMA_VERSION,
+        "schema_version": 3,
         "mbsd_version": _package_version(),
         "dimension": 2,
         "units": _units(),
@@ -159,6 +162,9 @@ def mechanism_to_dict(
             "custom": [],
         },
     }
+    if uses_non_cubic_tables(payload["user_constraints"]):
+        payload["schema_version"] = MECHANISM_SCHEMA_VERSION
+    return payload
 
 
 def mechanism_to_json(
@@ -697,7 +703,7 @@ def joint_loads_to_json(
 
 
 def mechanism_from_dict(payload: dict[str, Any]) -> PlanarMechanism:
-    """Rebuild a planar mechanism from a ``mbsd.planar.mechanism`` v1, v2 or v3 payload.
+    """Rebuild a planar mechanism from a ``mbsd.planar.mechanism`` v1-v4 payload.
 
     Rejects opaque entries (Python-callable drives, callback loads, raw user
     constraints) with ``NotPortableError``.
@@ -716,6 +722,12 @@ def mechanism_from_dict(payload: dict[str, Any]) -> PlanarMechanism:
             f"Unsupported planar mechanism schema_version={payload.get('schema_version')!r}.",
             code="unsupported_schema_version",
             context={"readable": list(READABLE_MECHANISM_SCHEMA_VERSIONS)},
+        )
+    if payload["schema_version"] < 4 and uses_non_cubic_tables(payload.get("user_constraints", [])):
+        raise MechanismSolveError(
+            "Tabulated interpolation other than cubic needs planar mechanism schema_version 4.",
+            code="schema_mismatch",
+            context={"schema_version": payload["schema_version"]},
         )
     mechanism = PlanarMechanism(gravity=payload["gravity"])
     bodies = sorted(payload["bodies"], key=lambda body: body["index"])

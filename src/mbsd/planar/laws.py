@@ -13,7 +13,9 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 import numpy as np
-from scipy.interpolate import CubicSpline
+from scipy.interpolate import CubicSpline, PchipInterpolator
+
+INTERPOLATIONS = ("cubic", "pchip", "linear")
 
 
 class MotionLaw:
@@ -90,14 +92,30 @@ class Polynomial(MotionLaw):
 
 @dataclass(frozen=True)
 class Tabulated(MotionLaw):
-    """Cubic-spline interpolation of sampled values.
+    """Interpolated sampled values.
 
-    Velocity and acceleration are the spline derivatives. Evaluating outside
-    ``[times[0], times[-1]]`` raises instead of extrapolating.
+    ``interpolation`` chooses how values between samples are produced:
+
+    - ``"cubic"`` (default, the behaviour before 0.9.9): a not-a-knot cubic
+      spline, C2. Between sparse samples it can overshoot the tabulated
+      values, so a "hold" between two equal samples is not held.
+    - ``"pchip"``: a monotone piecewise-cubic Hermite interpolant, C1. It never
+      leaves the range of the two samples around ``t``, so holds stay held
+      and steps do not overshoot. Velocity and acceleration are its
+      derivatives (acceleration is discontinuous at the samples).
+    - ``"linear"``: straight segments. Velocity is the segment slope; at an
+      interior sample it is the mean of the two adjacent slopes (the central
+      convention), at the end samples the one-sided slope. Acceleration is
+      zero. The velocity jumps at every interior sample, so use it for
+      kinematic inputs; for forward dynamics prefer ``"pchip"``.
+
+    Evaluating outside ``[times[0], times[-1]]`` raises instead of
+    extrapolating.
     """
 
     times: tuple[float, ...]
     values: tuple[float, ...]
+    interpolation: str = "cubic"
     kind = "tabulated"
 
     def __post_init__(self):
@@ -107,9 +125,21 @@ class Tabulated(MotionLaw):
             raise ValueError("tabulated law needs at least two (time, value) samples")
         if not np.all(np.diff(times) > 0.0):
             raise ValueError("tabulated times must be strictly increasing")
+        if self.interpolation not in INTERPOLATIONS:
+            raise ValueError(
+                f"tabulated interpolation must be one of {', '.join(INTERPOLATIONS)}, "
+                f"got {self.interpolation!r}"
+            )
         object.__setattr__(self, "times", times)
         object.__setattr__(self, "values", values)
-        object.__setattr__(self, "_spline", CubicSpline(times, values))
+        if self.interpolation == "cubic":
+            curve = CubicSpline(times, values)
+        elif self.interpolation == "pchip":
+            curve = PchipInterpolator(times, values)
+        else:
+            curve = None
+        object.__setattr__(self, "_spline", curve)
+        object.__setattr__(self, "_slopes", np.diff(values) / np.diff(times))
 
     def _checked(self, t: float) -> float:
         if t < self.times[0] - 1e-12 or t > self.times[-1] + 1e-12:
@@ -120,20 +150,42 @@ class Tabulated(MotionLaw):
         return t
 
     def value(self, t: float) -> float:
-        return float(self._spline(self._checked(t)))
+        t = self._checked(t)
+        if self._spline is None:
+            return float(np.interp(t, self.times, self.values))
+        return float(self._spline(t))
 
     def velocity(self, t: float) -> float:
-        return float(self._spline(self._checked(t), 1))
+        t = self._checked(t)
+        if self._spline is not None:
+            return float(self._spline(t, 1))
+        times, slopes = np.asarray(self.times), self._slopes
+        knot = int(np.argmin(np.abs(times - t)))
+        if abs(times[knot] - t) <= 1e-12 * max(1.0, abs(t)):
+            if knot == 0:
+                return float(slopes[0])
+            if knot == len(times) - 1:
+                return float(slopes[-1])
+            return float(0.5 * (slopes[knot - 1] + slopes[knot]))
+        segment = int(np.clip(np.searchsorted(times, t) - 1, 0, len(slopes) - 1))
+        return float(slopes[segment])
 
     def acceleration(self, t: float) -> float:
-        return float(self._spline(self._checked(t), 2))
+        t = self._checked(t)
+        if self._spline is None:
+            return 0.0
+        return float(self._spline(t, 2))
 
     @property
     def domain(self) -> tuple[float, float]:
         return self.times[0], self.times[-1]
 
     def to_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "times": list(self.times), "values": list(self.values)}
+        payload = {"kind": self.kind, "times": list(self.times), "values": list(self.values)}
+        if self.interpolation != "cubic":
+            # Omitted for cubic, so every payload written before 0.9.9 is unchanged.
+            payload["interpolation"] = self.interpolation
+        return payload
 
 
 def law_from_dict(payload: Mapping[str, Any]) -> MotionLaw:
@@ -144,8 +196,26 @@ def law_from_dict(payload: Mapping[str, Any]) -> MotionLaw:
     if kind == "polynomial":
         return Polynomial(tuple(payload["coefficients"]))
     if kind == "tabulated":
-        return Tabulated(tuple(payload["times"]), tuple(payload["values"]))
+        return Tabulated(
+            tuple(payload["times"]), tuple(payload["values"]),
+            interpolation=payload.get("interpolation", "cubic"),
+        )
     raise ValueError(f"unknown motion law kind: {kind!r}")
+
+
+def uses_non_cubic_tables(payload: Any) -> bool:
+    """True when a JSON-ready payload holds a tabulated law that is not cubic.
+
+    Schemas written before 0.9.9 cannot express the interpolation choice, so
+    producers emit the newer schema version only when this is true.
+    """
+    if isinstance(payload, Mapping):
+        if payload.get("kind") == "tabulated" and payload.get("interpolation", "cubic") != "cubic":
+            return True
+        return any(uses_non_cubic_tables(item) for item in payload.values())
+    if isinstance(payload, (list, tuple)):
+        return any(uses_non_cubic_tables(item) for item in payload)
+    return False
 
 
 def _finite(value: Any, name: str) -> float:
