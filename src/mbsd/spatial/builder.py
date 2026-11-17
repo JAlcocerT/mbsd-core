@@ -46,6 +46,7 @@ from .coupled import (
 )
 from .constrained import (
     ConstrainedRigidBodyDynamicsResult,
+    StatefulForceElement,
     _constraint_layout,
     _generalized_jacobian,
     constrained_diagnostics,
@@ -826,6 +827,7 @@ class SpatialMechanism:
         max_steps: int = DEFAULT_MAX_STEPS,
         max_evaluations: int | None = None,
         constraint_bias: str = "central",
+        elements: Iterable[StatefulForceElement] = (),
     ) -> ConstrainedRigidBodyDynamicsResult:
         """Integrate six-DOF rigid-body dynamics for any joint set.
 
@@ -843,6 +845,10 @@ class SpatialMechanism:
         Jacobian builds per evaluation) or ``"richardson"`` (four builds,
         the 0.9.8 behaviour) for reference-accuracy runs. The choice is
         recorded in the result provenance and identity.
+
+        ``elements`` (experimental) takes stateful force elements from
+        ``stateful_force()``; their states are integrated with the bodies and
+        stored in ``result.element_states``.
         """
         times = np.asarray(t, dtype=float)
         check_steps(np.atleast_1d(times), max_steps)
@@ -855,6 +861,7 @@ class SpatialMechanism:
             stabilization_frequency=stabilization_frequency, project_samples=project_samples,
             constraint_tolerance=constraint_tolerance, method=method, rtol=rtol, atol=atol,
             max_evaluations=max_evaluations, constraint_bias=constraint_bias,
+            elements=elements,
         )
 
     def consistent_velocities(
@@ -1066,7 +1073,9 @@ class SpatialMechanism:
         Checks finiteness, position and velocity constraint residuals, and for
         dynamics the per-body force and torque balance (relative to the
         largest force or torque). Energy drift is checked when no drive, load
-        or interaction does work; otherwise it is skipped with a note.
+        or interaction does work; otherwise it is skipped with a note. Stateful
+        elements take part when they report stored energy and dissipated
+        power: their stored and dissipated energy join the total.
         """
         if isinstance(result, SpatialKinematicResult):
             diagnostics = self.result_diagnostics(result)
@@ -1093,6 +1102,7 @@ class SpatialMechanism:
             Check("torque_balance", torque_balance, balance_tol, torque_balance <= balance_tol),
         ]
         provenance = result.provenance
+        elements = provenance.get("stateful_element_descriptors") or ()
         if self._drives or self._revolute_drives or self._prismatic_drives:
             reason = "skipped: drives do work on the system"
         elif (
@@ -1100,6 +1110,8 @@ class SpatialMechanism:
             or provenance.get("torque_pair_descriptors")
         ):
             reason = "skipped: applied loads and interactions are not treated as potentials"
+        elif any(not (item["stored_energy"] and item["dissipated_power"]) for item in elements):
+            reason = "skipped: a stateful element does not report stored energy and dissipated power"
         else:
             reason = None
         if reason:
@@ -1114,6 +1126,9 @@ class SpatialMechanism:
             )
             potential = -np.einsum("b,tbi,i->t", masses, result.center_of_mass_position, gravity)
             energy = kinetic + potential
+            # Stateful elements: stored energy plus the energy they have dissipated so far.
+            for history in (*result.element_stored_energy.values(), *result.element_dissipated_energy.values()):
+                energy = energy + history
             drift = float(np.max(np.abs(energy - energy[0]))) / max(1.0, _infinity_norm(energy))
             checks.append(Check("energy_drift", drift, energy_tol, drift <= energy_tol))
         return CheckReport(all(item.passed is not False for item in checks), "spatial_dynamic", tuple(checks))
@@ -1289,6 +1304,27 @@ class SpatialMechanism:
         receives its negative, so the pair never adds a net moment.
         """
         return RigidBodyPairTorque(self._idx(body_i), self._idx(body_j), torque_on_i_world, name)
+
+    def stateful_force(
+        self,
+        name: str,
+        state0,
+        *,
+        rate,
+        load,
+        stored_energy=None,
+        dissipated_power=None,
+    ) -> StatefulForceElement:
+        """Create a force element with its own state for ``simulate(elements=...)`` (experimental).
+
+        ``rate(t, x, poses, velocities, omegas)`` returns ``dx/dt``;
+        ``load(t, x, poses, velocities, omegas)`` returns
+        ``{body: (force_world, torque_world)}`` acting at each body's center
+        of mass. ``stored_energy`` (J) and ``dissipated_power`` (W) are
+        optional; when every element gives both, ``check()`` closes the
+        energy balance. Body keys may be indices or body handles.
+        """
+        return StatefulForceElement(name, state0, rate, load, stored_energy, dissipated_power)
 
     def simulate_coupled_rigid_bodies(
         self, t: np.ndarray, *, linear_velocity0=None,

@@ -89,6 +89,9 @@ EXPERIMENTAL_SPATIAL = (
     "load_spatial_dynamic_result_payload", "validate_spatial_dynamic_result_payload",
 )
 
+# Added in 0.9.9 and experimental from the start (never in mbsd.spatial).
+EXPERIMENTAL_NEW = ("StatefulForceElement",)
+
 # Result types of the pre-0.9.7 free-body and coupled entry points, which
 # simulate() replaced. Readers stay until 1.0 so old payloads can be migrated.
 DEPRECATED_SPATIAL = (
@@ -126,7 +129,7 @@ _SPATIAL_METHODS_STABLE = (
 )
 _SPATIAL_METHODS_EXPERIMENTAL = (
     "dynamics_constraint_groups", "dynamics_diagnostics", "dynamics_result_to_dict",
-    "dynamics_result_to_json", "force", "simulate_fixed_orientation",
+    "dynamics_result_to_json", "force", "simulate_fixed_orientation", "stateful_force",
 )
 _SPATIAL_METHODS_DEPRECATED = (
     "coupled_diagnostics", "coupled_result_to_dict", "coupled_result_to_json",
@@ -153,7 +156,7 @@ SURFACE: dict[str, dict[str, dict[str, str]]] = {
         **_entries(_STABLE_SPATIAL, "stable"),
         **_deprecated(DEPRECATED_SPATIAL, "SpatialMechanism.simulate() and its constrained result"),
     },
-    "mbsd.experimental": _entries(EXPERIMENTAL_SPATIAL, "experimental"),
+    "mbsd.experimental": _entries((*EXPERIMENTAL_SPATIAL, *EXPERIMENTAL_NEW), "experimental"),
     "mbsd.planar.PlanarMechanism": _entries(_PLANAR_METHODS_STABLE, "stable"),
     "mbsd.spatial.SpatialMechanism": {
         **_entries(_SPATIAL_METHODS_STABLE, "stable"),

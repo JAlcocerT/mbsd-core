@@ -3,7 +3,8 @@
 Schema v3 adds parallel-axes and revolute-drive rows, results without
 constraints (free bodies), and the ``drive_efforts`` block. Schema v4 adds
 torque pairs (``interaction_torque_world``), prismatic joint and drive rows,
-and the ``constraint_bias`` provenance.
+the ``constraint_bias`` provenance, and stateful force elements
+(``stateful_elements``).
 """
 
 from __future__ import annotations
@@ -95,6 +96,10 @@ def validate_constrained_payload_v2(
     if torque_descriptors:
         excitation_payload["torque_pairs"] = torque_descriptors
         excitation_payload["interaction_torque_samples"] = torques.tolist()
+    element_descriptors = provenance.get("stateful_element_descriptors", []) if schema_version >= 4 else []
+    elements = _stateful_elements(payload.get("stateful_elements"), element_descriptors, len(times)) if schema_version >= 4 else {}
+    if element_descriptors:
+        excitation_payload["stateful_elements"] = element_descriptors
     if payload["excitation_id"] != _identity(excitation_payload):
         raise ValueError("excitation_id does not match constrained excitation histories")
     simulation_payload = {
@@ -112,6 +117,8 @@ def validate_constrained_payload_v2(
     }
     if schema_version >= 4 and provenance["constraint_bias"] != "richardson":
         simulation_payload["constraint_bias"] = provenance["constraint_bias"]
+    if elements:
+        simulation_payload["initial_element_states"] = {name: states[0].tolist() for name, states in elements.items()}
     if payload["simulation_id"] != _identity(simulation_payload):
         raise ValueError("simulation_id does not match constrained run configuration")
     if schema_version >= 3:
@@ -196,6 +203,15 @@ def _provenance(value, schema_version=2):
     if schema_version >= 4:
         if value.get("constraint_bias") not in rates:
             raise ValueError("provenance.constraint_bias is invalid")
+        elements = value.get("stateful_element_descriptors")
+        if not isinstance(elements, list) or any(
+            not isinstance(item, Mapping) or item.get("kind") != "stateful_force"
+            or not isinstance(item.get("name"), str) or not item["name"]
+            or isinstance(item.get("state_size"), bool) or not isinstance(item.get("state_size"), int)
+            or item["state_size"] < 1
+            for item in elements
+        ):
+            raise ValueError("provenance.stateful_element_descriptors is invalid")
         descriptors = value.get("torque_pair_descriptors")
         if not isinstance(descriptors, list) or any(
             not isinstance(item, Mapping) or item.get("torque_pair") != "equal_and_opposite" or item.get("frame") != "world"
@@ -203,6 +219,40 @@ def _provenance(value, schema_version=2):
         ):
             raise ValueError("provenance.torque_pair_descriptors is invalid")
     return result
+
+
+def _stateful_elements(value, descriptors, steps):
+    """Check element histories against their descriptors; return the state arrays by name."""
+    if not isinstance(value, list) or len(value) != len(descriptors):
+        raise ValueError("stateful_elements must list every element descriptor")
+    states = {}
+    for item, descriptor in zip(value, descriptors):
+        name = descriptor["name"]
+        if not isinstance(item, Mapping) or item.get("name") != name or item.get("id") != f"element:{name}":
+            raise ValueError("stateful_elements identity does not match its descriptor")
+        history = np.asarray(item.get("state"), dtype=float)
+        if history.shape != (steps, descriptor["state_size"]) or not np.all(np.isfinite(history)):
+            raise ValueError(f"stateful element {name!r} state history is invalid")
+        if not np.allclose(history[0], np.asarray(descriptor.get("state0"), dtype=float), atol=1e-12, rtol=1e-12):
+            raise ValueError(f"stateful element {name!r} does not start at its state0")
+        power = np.asarray(item.get("power"), dtype=float)
+        if power.shape != (steps,) or not np.all(np.isfinite(power)):
+            raise ValueError(f"stateful element {name!r} power history is invalid")
+        for key in ("stored_energy", "dissipated_energy"):
+            provided = descriptor.get("stored_energy" if key == "stored_energy" else "dissipated_power")
+            series = item.get(key)
+            if not provided:
+                if series is not None:
+                    raise ValueError(f"stateful element {name!r} reports {key} it does not define")
+                continue
+            series = np.asarray(series, dtype=float)
+            if series.shape != (steps,) or not np.all(np.isfinite(series)):
+                raise ValueError(f"stateful element {name!r} {key} history is invalid")
+        dissipated = item.get("dissipated_energy")
+        if dissipated is not None and abs(float(dissipated[0])) > 1e-12:
+            raise ValueError(f"stateful element {name!r} dissipated energy must start at zero")
+        states[name] = history
+    return states
 
 
 def _layout(value, schema_version=2):

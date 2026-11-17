@@ -342,6 +342,9 @@ def _as_v3(payload):
     v3 = json.loads(json.dumps(payload))
     v3["schema_version"] = 3
     v3["capabilities"].pop("torque_pairs")
+    v3["capabilities"].pop("stateful_force_elements")
+    v3.pop("stateful_elements")
+    v3["provenance"].pop("stateful_element_descriptors")
     v3["capabilities"]["joint_types"] = ["spherical", "fixed", "revolute"]
     v3["capabilities"]["drive_kinds"] = ["coordinate_drive", "revolute_drive"]
     v3.pop("interaction_torque_world")

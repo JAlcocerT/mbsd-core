@@ -79,10 +79,13 @@ def test_experimental_names_moved_with_a_warning_alias():
     import mbsd.experimental as experimental
     import mbsd.spatial as spatial
 
-    for name in experimental.__all__:
+    assert set(experimental.__all__) == {*stability.EXPERIMENTAL_SPATIAL, *stability.EXPERIMENTAL_NEW}
+    for name in stability.EXPERIMENTAL_SPATIAL:
         assert name not in spatial.__all__
         with pytest.warns(DeprecationWarning, match="moved to mbsd.experimental"):
             assert getattr(spatial, name) is getattr(experimental, name)
+    for name in stability.EXPERIMENTAL_NEW:  # born experimental: no mbsd.spatial alias to deprecate
+        assert name not in spatial.__all__ and not hasattr(spatial, name)
 
 
 def test_deprecated_names_warn_and_still_work():

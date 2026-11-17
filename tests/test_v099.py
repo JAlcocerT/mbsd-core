@@ -448,3 +448,154 @@ def test_prismatic_models_are_written_as_spatial_model_v5():
         SpatialMechanism.from_dict(_as_spatial_model_v4(payload))
     plain = _every_joint_kind().to_dict()
     assert plain["schema_version"] == 4 and "prismatic_drives" not in plain["metadata"]
+
+
+# --- 2. Stateful force elements -----------------------------------------------
+
+from scipy.linalg import expm  # noqa: E402
+
+from mbsd.experimental import StatefulForceElement  # noqa: E402
+
+
+def _free_body(mass=2.0):
+    m = Mechanism.spatial()
+    body = m.body("body", mass=mass, inertia=(0.1, 0.1, 0.1))
+    return m, body
+
+
+def test_first_order_lag_state_matches_its_exponential():
+    m, body = _free_body()
+    tau = 0.05
+    lag = m.stateful_force(
+        "lag", (0.0,),
+        rate=lambda t, x, poses, v, w: [(1.0 - x[0]) / tau],
+        load=lambda t, x, poses, v, w: {},
+    )
+    assert isinstance(lag, StatefulForceElement)
+    times = np.linspace(0.0, 0.3, 31)
+    result = m.simulate(times, elements=[lag], rtol=1e-11, atol=1e-13)
+    state = result.element_states["lag"][:, 0]
+    assert np.max(np.abs(state - (1.0 - np.exp(-times / tau)))) < 1e-9
+    assert result.element_power["lag"].shape == times.shape
+
+
+def _maxwell(m, body, stiffness, damping):
+    """Spring in series with a damper, anchored to the world: state = damper position."""
+
+    def stretch(x, poses):
+        return poses[0].translation[0] - x[0]
+
+    return m.stateful_force(
+        "maxwell", (0.0,),
+        rate=lambda t, x, poses, v, w: [stiffness * stretch(x, poses) / damping],
+        load=lambda t, x, poses, v, w: {body: ((-stiffness * stretch(x, poses), 0.0, 0.0), (0.0, 0.0, 0.0))},
+        stored_energy=lambda t, x, poses, v, w: 0.5 * stiffness * stretch(x, poses) ** 2,
+        dissipated_power=lambda t, x, poses, v, w: (stiffness * stretch(x, poses)) ** 2 / damping,
+    )
+
+
+def test_dissipative_element_closes_the_power_balance_and_passes_check():
+    stiffness, damping, mass = 50.0, 4.0, 2.0
+    m, body = _free_body(mass)
+    element = _maxwell(m, body, stiffness, damping)
+    times = np.linspace(0.0, 2.0, 201)
+    result = m.simulate(times, elements=[element], linear_velocity0={"body": (1.0, 0.0, 0.0)}, rtol=1e-11, atol=1e-13)
+    kinetic = 0.5 * mass * np.sum(result.linear_velocity[:, 0] ** 2, axis=1)
+    rotational = 0.5 * 0.1 * np.sum(result.angular_velocity_body[:, 0] ** 2, axis=1)
+    stored = result.element_stored_energy["maxwell"]
+    dissipated = result.element_dissipated_energy["maxwell"]
+    total = kinetic + rotational + stored + dissipated
+    assert np.max(np.abs(total - total[0])) < 1e-9
+    assert dissipated[-1] > 0.4 * kinetic[0]  # it really dissipates
+    # The element is the only load, so its power is the rate of kinetic energy (with solved accelerations).
+    kinetic_rate = mass * np.sum(result.linear_velocity[:, 0] * result.linear_acceleration[:, 0], axis=1)
+    assert np.max(np.abs(kinetic_rate - result.element_power["maxwell"])) < 1e-9
+    report = m.check(result)
+    energy = next(check for check in report.checks if check.name == "energy_drift")
+    assert report.passed and energy.passed and energy.value < 1e-8
+    # Analytic: the linear system [x, v, z] has a closed-form solution.
+    system = np.array([[0.0, 1.0, 0.0], [-stiffness / mass, 0.0, stiffness / mass], [stiffness / damping, 0.0, -stiffness / damping]])
+    exact = np.array([expm(system * t) @ [0.0, 1.0, 0.0] for t in times])
+    assert np.max(np.abs(result.center_of_mass_position[:, 0, 0] - exact[:, 0])) < 1e-9
+    assert np.max(np.abs(result.element_states["maxwell"][:, 0] - exact[:, 2])) < 1e-9
+
+
+def test_energy_check_is_skipped_when_an_element_does_not_report_its_energy():
+    m, body = _free_body()
+    element = m.stateful_force(
+        "silent", (0.0,), rate=lambda t, x, poses, v, w: [0.0],
+        load=lambda t, x, poses, v, w: {body: ((-0.1, 0.0, 0.0), (0.0, 0.0, 0.0))},
+    )
+    result = m.simulate(np.linspace(0.0, 0.2, 5), elements=[element])
+    energy = next(check for check in m.check(result).checks if check.name == "energy_drift")
+    assert energy.passed is None and "stateful element" in energy.note
+
+
+def test_stateful_element_payload_round_trips_and_is_validated():
+    m, body = _free_body()
+    result = m.simulate(np.linspace(0.0, 0.5, 6), elements=[_maxwell(m, body, 50.0, 4.0)], linear_velocity0={"body": (1.0, 0.0, 0.0)})
+    payload = json.loads(json.dumps(m.constrained_result_to_dict(result)))
+    item = payload["stateful_elements"][0]
+    assert item["id"] == "element:maxwell" and len(item["state"]) == 6 and item["dissipated_energy"][0] == 0.0
+    validate_constrained_result_payload(payload)
+    tampered = json.loads(json.dumps(payload))
+    tampered["provenance"]["stateful_element_descriptors"][0]["state0"] = [0.5]
+    with pytest.raises(ValueError, match="state0|excitation_id"):
+        validate_constrained_result_payload(tampered)
+    renamed = json.loads(json.dumps(payload))
+    renamed["stateful_elements"][0]["name"] = "other"
+    with pytest.raises(ValueError, match="identity"):
+        validate_constrained_result_payload(renamed)
+
+
+def test_element_rate_with_the_wrong_size_is_reported():
+    m, body = _free_body()
+    element = m.stateful_force("bad", (0.0, 0.0), rate=lambda *args: [0.0], load=lambda *args: {})
+    with pytest.raises(ValueError, match="'bad' rate must be 2"):
+        m.simulate(np.linspace(0.0, 0.1, 3), elements=[element])
+
+
+def test_tyre_relaxation_as_a_state_avoids_the_stiff_contact_patch_body():
+    """#38: a relaxation length as one state instead of a 1 kg contact-patch body on a carcass spring."""
+    mass, speed, cornering, relaxation, patch_mass = 300.0, 10.0, 4.0e4, 0.5, 1.0
+    times = np.linspace(0.0, 0.5, 11)
+    options = {"rtol": 1e-8, "atol": 1e-10, "method": "RK45"}
+
+    def steady(lateral_velocity):
+        return -cornering * lateral_velocity / speed
+
+    # Option B: the side force F is the element's state, F' = (V / sigma) (F_steady - F).
+    m = Mechanism.spatial()
+    car = m.body("car", mass=mass, inertia=(10.0, 10.0, 10.0))
+    tyre = m.stateful_force(
+        "tyre", (steady(1.0),),
+        rate=lambda t, x, poses, v, w: [speed / relaxation * (steady(v[0, 1]) - x[0])],
+        load=lambda t, x, poses, v, w: {car: ((0.0, x[0], 0.0), (0.0, 0.0, 0.0))},
+    )
+    state = m.simulate(times, linear_velocity0={"car": (speed, 1.0, 0.0)}, elements=[tyre], **options)
+
+    # Option A: a contact-patch body pulled sideways by the road, on a carcass spring C / sigma.
+    m = Mechanism.spatial()
+    car = m.body("car", mass=mass, inertia=(10.0, 10.0, 10.0))
+    patch_y0 = steady(1.0) * relaxation / cornering  # the carcass spring starts at the steady force
+    patch = m.body("patch", mass=patch_mass, inertia=(1e-3, 1e-3, 1e-3), pose=Pose3D((0.0, patch_y0, 0.0), Quaternion.identity()))
+    carcass = m.pair_interaction(
+        car, patch,
+        lambda t, poses, v, w: (0.0, cornering / relaxation * (poses[1].translation[1] - poses[0].translation[1]), 0.0),
+        name="carcass",
+    )
+    road = m.rigid_body_load(patch, force=lambda t, pose, v, w: (0.0, steady(v[1]), 0.0), name="road")
+    body_model = m.simulate(
+        times, linear_velocity0={"car": (speed, 1.0, 0.0), "patch": (speed, 1.0, 0.0)},
+        interactions=[carcass], loads=[road], **options,
+    )
+
+    # Option B against its exact linear solution: [vy, F]' = [[0, 1/m], [-C/sigma, -V/sigma]] [vy, F].
+    system = np.array([[0.0, 1.0 / mass], [-cornering / relaxation, -speed / relaxation]])
+    exact = np.array([expm(system * t) @ [1.0, steady(1.0)] for t in times])
+    assert np.max(np.abs(state.linear_velocity[:, 0, 1] - exact[:, 0])) < 1e-6
+    assert np.max(np.abs(state.element_states["tyre"][:, 0] - exact[:, 1])) < 1e-3 * abs(steady(1.0))
+    # The patch body reproduces the same car motion only by following a 0.25 ms time constant.
+    assert np.max(np.abs(body_model.linear_velocity[:, 0, 1] - exact[:, 0])) < 2e-2
+    ratio = body_model.provenance["rhs_evaluations"] / state.provenance["rhs_evaluations"]
+    assert ratio > 5.0, ratio
