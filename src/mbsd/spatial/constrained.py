@@ -13,7 +13,7 @@ import numpy as np
 from scipy.integrate import solve_ivp
 
 from ..errors import MechanismSolveError
-from .coupled import RigidBodyPairInteraction
+from .coupled import RigidBodyPairInteraction, RigidBodyPairTorque
 from .dynamics import _package_version
 from .rotation import RigidBodyLoad, _inertia_tensor, _normalized_quaternion, _quaternion_product, _vector
 from .vocabulary import Pose3D, Quaternion
@@ -23,8 +23,8 @@ if TYPE_CHECKING:
 
 
 CONSTRAINED_RESULT_SCHEMA = "mbsd.spatial.constrained_rigid_body_dynamic_result"
-CONSTRAINED_RESULT_SCHEMA_VERSION = 3
-SUPPORTED_CONSTRAINED_RESULT_SCHEMA_VERSIONS = (1, 2, 3)
+CONSTRAINED_RESULT_SCHEMA_VERSION = 4
+SUPPORTED_CONSTRAINED_RESULT_SCHEMA_VERSIONS = (1, 2, 3, 4)
 
 
 @dataclass(frozen=True)
@@ -54,15 +54,18 @@ class ConstrainedRigidBodyDynamicsResult:
     message: str
     provenance: Mapping[str, Any] = field(default_factory=dict)
     capabilities: Mapping[str, Any] = field(default_factory=dict)
+    interaction_torque_world: np.ndarray | None = None
 
     def __post_init__(self) -> None:
+        if self.interaction_torque_world is None:
+            object.__setattr__(self, "interaction_torque_world", np.zeros((len(np.asarray(self.t)), 0, 3)))
         for name in (
             "t", "center_of_mass_position", "linear_velocity", "angular_velocity_body",
             "linear_acceleration", "angular_acceleration_body", "applied_force_world",
             "applied_torque_body", "interaction_force_world", "reaction_force_world", "reaction_torque_body",
             "multipliers", "position_residuals", "velocity_residuals",
             "acceleration_residuals", "constraint_jacobian",
-            "inertia_tensor_body",
+            "inertia_tensor_body", "interaction_torque_world",
         ):
             array = np.asarray(getattr(self, name), dtype=float)
             object.__setattr__(self, name, np.frombuffer(array.tobytes(), dtype=float).reshape(array.shape))
@@ -102,6 +105,7 @@ def constrained_capabilities() -> Mapping[str, Any]:
         "simulation_identity": True, "strict_result_validation": True,
         "contact": False,
         "angular_velocity_frame": "body", "inertia_frame": "body",
+        "torque_pairs": True,
     })
 
 
@@ -113,7 +117,7 @@ def simulate_constrained_rigid_bodies(
     linear_velocity0: np.ndarray | None = None,
     angular_velocity0_body: np.ndarray | None = None,
     loads: Iterable[RigidBodyLoad] = (),
-    interactions: Iterable[RigidBodyPairInteraction] = (),
+    interactions: Iterable[RigidBodyPairInteraction | RigidBodyPairTorque] = (),
     gravity_world: Iterable[float] = (0.0, 0.0, 0.0),
     inertia_tensors_body: np.ndarray | None = None,
     stabilization_frequency: float = 0.0,
@@ -125,7 +129,10 @@ def simulate_constrained_rigid_bodies(
     max_evaluations: int | None = None,
 ) -> ConstrainedRigidBodyDynamicsResult:
     """Integrate rigid bodies with optional spherical, fixed, revolute, parallel-axes
-    joints and coordinate / revolute drives. With no constraints the bodies are free."""
+    joints and coordinate / revolute drives. With no constraints the bodies are free.
+
+    ``interactions`` takes force pairs (``RigidBodyPairInteraction``) and
+    torque pairs (``RigidBodyPairTorque``) in any order."""
     if mechanism.nbody == 0:
         raise MechanismSolveError("spatial dynamics requires at least one body", code="invalid_input")
     if max_evaluations is not None and (isinstance(max_evaluations, bool) or int(max_evaluations) <= 0):
@@ -145,11 +152,16 @@ def simulate_constrained_rigid_bodies(
     if inertias.shape != (count, 3, 3):
         raise ValueError(f"inertia_tensors_body must have shape ({count}, 3, 3)")
     load_values = tuple(loads)
-    interaction_values = tuple(interactions)
+    all_interactions = tuple(interactions)
     if any(not isinstance(load, RigidBodyLoad) or load.body >= count for load in load_values):
         raise ValueError("loads must reference bodies in this mechanism")
-    if any(not isinstance(value, RigidBodyPairInteraction) or max(value.body_i, value.body_j) >= count for value in interaction_values):
-        raise ValueError("interactions must reference bodies in this mechanism")
+    if any(
+        not isinstance(value, (RigidBodyPairInteraction, RigidBodyPairTorque)) or max(value.body_i, value.body_j) >= count
+        for value in all_interactions
+    ):
+        raise ValueError("interactions must be force or torque pairs referencing bodies in this mechanism")
+    interaction_values = tuple(value for value in all_interactions if isinstance(value, RigidBodyPairInteraction))
+    torque_values = tuple(value for value in all_interactions if isinstance(value, RigidBodyPairTorque))
     authored = mechanism._initial_poses() if poses0 is None else mechanism._validate_poses(poses0)
     constrained = len(mechanism.constraint_residual(authored, float(times[0]))) > 0
     poses = mechanism.solve_position(authored, float(times[0]), tol=constraint_tolerance) if constrained else authored
@@ -221,7 +233,13 @@ def simulate_constrained_rigid_bodies(
             force[j] -= value
             torque[i] += np.cross(interaction.point_i_from_com_body, rotations[i].T @ value)
             torque[j] += np.cross(interaction.point_j_from_com_body, rotations[j].T @ (-value))
-        return force, torque, interaction_forces
+        interaction_torques = np.zeros((len(torque_values), 3))
+        for pair_index, pair in enumerate(torque_values):
+            value = pair.evaluate(ti, pose_values, velocity, omega)
+            interaction_torques[pair_index] = value
+            torque[pair.body_i] += rotations[pair.body_i].T @ value
+            torque[pair.body_j] -= rotations[pair.body_j].T @ value
+        return force, torque, interaction_forces, interaction_torques
 
     def acceleration(ti, state):
         com, quaternion, velocity, omega = unpack(state)
@@ -235,7 +253,7 @@ def simulate_constrained_rigid_bodies(
         velocity_residual = jacobian @ u + ct
         omega_stab = float(stabilization_frequency)
         gamma = -bias - 2.0 * omega_stab * velocity_residual - omega_stab**2 * position
-        force, torque, interaction_forces = loads_at(ti, pose_values, velocity, omega)
+        force, torque, interaction_forces, interaction_torques = loads_at(ti, pose_values, velocity, omega)
         generalized = np.concatenate((force, torque - np.cross(omega, np.einsum("bij,bj->bi", inertias, omega))), axis=1).reshape(-1)
         system = np.block([[mass_matrix, jacobian.T], [jacobian, np.zeros((rows, rows))]])
         try:
@@ -243,7 +261,7 @@ def simulate_constrained_rigid_bodies(
         except np.linalg.LinAlgError as error:
             raise MechanismSolveError("Constrained spatial acceleration solve is singular") from error
         reaction = -jacobian.T @ solved[6*count:]
-        return solved[:6*count], solved[6*count:], force, torque, interaction_forces, reaction, position, velocity_residual, jacobian, bias
+        return solved[:6*count], solved[6*count:], force, torque, interaction_forces, reaction, position, velocity_residual, jacobian, bias, interaction_torques
 
     evaluations = 0
 
@@ -288,6 +306,7 @@ def simulate_constrained_rigid_bodies(
     linear_acceleration = np.zeros(shape); angular_acceleration = np.zeros(shape)
     applied_force = np.zeros(shape); applied_torque = np.zeros(shape)
     interaction_force = np.zeros((len(times), len(interaction_values), 3))
+    interaction_torque = np.zeros((len(times), len(torque_values), 3))
     reaction_force = np.zeros(shape); reaction_torque = np.zeros(shape)
     multipliers = np.zeros((len(times), rows)); position_residuals = np.zeros((rows, len(times)))
     velocity_residuals = np.zeros_like(position_residuals); acceleration_residuals = np.zeros_like(position_residuals)
@@ -296,7 +315,7 @@ def simulate_constrained_rigid_bodies(
     for time_index, ti in enumerate(times):
         state = states[time_index].reshape(-1)
         values = acceleration(float(ti), state)
-        generalized_acceleration, multipliers[time_index], applied_force[time_index], applied_torque[time_index], interaction_force[time_index], reaction, position, velocity_residual, jacobian, bias = values
+        generalized_acceleration, multipliers[time_index], applied_force[time_index], applied_torque[time_index], interaction_force[time_index], reaction, position, velocity_residual, jacobian, bias, interaction_torque[time_index] = values
         blocks = generalized_acceleration.reshape(count, 6)
         linear_acceleration[time_index] = blocks[:, :3]; angular_acceleration[time_index] = blocks[:, 3:]
         reaction_blocks = reaction.reshape(count, 6)
@@ -315,6 +334,10 @@ def simulate_constrained_rigid_bodies(
         "applied_torque_samples": applied_torque.tolist(),
         "interaction_force_samples": interaction_force.tolist(),
     }
+    if torque_values:
+        # Added only when present, so runs without torque pairs keep their v3 identity.
+        excitation_payload["torque_pairs"] = [value.as_dict() for value in torque_values]
+        excitation_payload["interaction_torque_samples"] = interaction_torque.tolist()
     excitation_id = _identity(excitation_payload)
     simulation_payload = {
         "model_id": mechanism.model_id(), "excitation_id": excitation_id,
@@ -342,8 +365,9 @@ def simulate_constrained_rigid_bodies(
         model_id=mechanism.model_id(),
         excitation_id=excitation_id, simulation_id=_identity(simulation_payload),
         success=True, message="converged",
-        provenance=MappingProxyType({"solver": "scipy.solve_ivp", "method": method, "rtol": float(rtol), "atol": float(atol), "constraint_tolerance": float(constraint_tolerance), "stabilization_frequency": float(stabilization_frequency), "sample_projection": bool(project_samples and rows), "initial_position_projection": bool(rows), "rhs_evaluations": evaluations, "multiplier_equation": "M*a + J.T*lambda = applied_generalized_force", "physical_reaction": "-J.T*lambda", "jacobian": "analytic_position_transformed_to_com_body_velocity_basis", "jacobian_rate": "speed_scaled_central_richardson_directional_finite_difference", "gravity_world": tuple(gravity.tolist()), "load_descriptors": tuple(MappingProxyType(value.as_dict()) for value in load_values), "interaction_descriptors": tuple(MappingProxyType(value.as_dict()) for value in interaction_values), "drive_samples": tuple(MappingProxyType(value) for value in drive_samples)}),
+        provenance=MappingProxyType({"solver": "scipy.solve_ivp", "method": method, "rtol": float(rtol), "atol": float(atol), "constraint_tolerance": float(constraint_tolerance), "stabilization_frequency": float(stabilization_frequency), "sample_projection": bool(project_samples and rows), "initial_position_projection": bool(rows), "rhs_evaluations": evaluations, "multiplier_equation": "M*a + J.T*lambda = applied_generalized_force", "physical_reaction": "-J.T*lambda", "jacobian": "analytic_position_transformed_to_com_body_velocity_basis", "jacobian_rate": "speed_scaled_central_richardson_directional_finite_difference", "gravity_world": tuple(gravity.tolist()), "load_descriptors": tuple(MappingProxyType(value.as_dict()) for value in load_values), "interaction_descriptors": tuple(MappingProxyType(value.as_dict()) for value in interaction_values), "torque_pair_descriptors": tuple(MappingProxyType(value.as_dict()) for value in torque_values), "drive_samples": tuple(MappingProxyType(value) for value in drive_samples)}),
         capabilities=constrained_capabilities(),
+        interaction_torque_world=interaction_torque,
     )
 
 
@@ -401,6 +425,7 @@ def constrained_result_to_dict(mechanism: SpatialMechanism, result: ConstrainedR
         "multipliers": result.multipliers.tolist(),
         "constraint_jacobian": result.constraint_jacobian.tolist(),
         "interaction_force_world": result.interaction_force_world.tolist(),
+        "interaction_torque_world": result.interaction_torque_world.tolist(),
         "position_residuals": result.position_residuals.tolist(),
         "velocity_residuals": result.velocity_residuals.tolist(),
         "acceleration_residuals": result.acceleration_residuals.tolist(),
@@ -499,6 +524,19 @@ _V3_CAPABILITY_KEYS = (
     "orientation_primitives", "drive_kinds", "drive_coordinates",
     "redundant_constraints", "unconstrained_bodies",
 )
+_V4_CAPABILITY_KEYS = ("torque_pairs",)
+
+
+def _capabilities_for(version: int) -> dict[str, Any]:
+    """The capability record a result of ``version`` carries."""
+    capabilities = _json_ready(constrained_capabilities())
+    if version <= 3:
+        for key in _V4_CAPABILITY_KEYS:
+            capabilities.pop(key)
+    if version <= 2:
+        for key in _V3_CAPABILITY_KEYS:
+            capabilities.pop(key)
+    return capabilities
 
 
 def validate_constrained_result_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -507,11 +545,7 @@ def validate_constrained_result_payload(payload: Mapping[str, Any]) -> dict[str,
         return _validate_constrained_result_payload_v1_legacy(payload)
     from .constrained_contract import validate_constrained_payload_v2
 
-    capabilities = _json_ready(constrained_capabilities())
-    if version == 2:
-        for key in _V3_CAPABILITY_KEYS:
-            capabilities.pop(key)
-    elif version != CONSTRAINED_RESULT_SCHEMA_VERSION:
+    if version not in SUPPORTED_CONSTRAINED_RESULT_SCHEMA_VERSIONS:
         raise ValueError(
             f"unsupported constrained rigid-body result schema_version {version!r}; "
             f"supported versions are {', '.join(map(str, SUPPORTED_CONSTRAINED_RESULT_SCHEMA_VERSIONS))}"
@@ -519,7 +553,7 @@ def validate_constrained_result_payload(payload: Mapping[str, Any]) -> dict[str,
     return validate_constrained_payload_v2(
         payload,
         schema=CONSTRAINED_RESULT_SCHEMA,
-        capabilities=capabilities,
+        capabilities=_capabilities_for(version),
         units=_constrained_units(),
         conventions=_constrained_conventions(),
         identity_scope=_identity_scope(),
@@ -638,9 +672,10 @@ def _validate_constrained_result(mechanism, result):
         "constraint_jacobian": (steps, rows, 6 * bodies),
         "inertia_tensor_body": (bodies, 3, 3),
     }
-    if result.interaction_force_world.ndim != 3:
+    if result.interaction_force_world.ndim != 3 or result.interaction_torque_world.ndim != 3:
         raise ValueError("constrained result interaction history is invalid")
     shapes["interaction_force_world"] = (steps, result.interaction_force_world.shape[1], 3)
+    shapes["interaction_torque_world"] = (steps, result.interaction_torque_world.shape[1], 3)
     if np.asarray(result.t).shape != (steps,) or steps < 2 or not np.all(np.isfinite(result.t)) or np.any(np.diff(result.t) <= 0):
         raise ValueError("constrained result time history is invalid")
     for name, shape in shapes.items():

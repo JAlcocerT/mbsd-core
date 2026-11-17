@@ -35,6 +35,7 @@ from .rotation import (
 from .coupled import (
     CoupledRigidBodyDynamicsResult,
     RigidBodyPairInteraction,
+    RigidBodyPairTorque,
     coupled_diagnostics,
     coupled_result_to_dict,
     coupled_result_to_json,
@@ -722,7 +723,7 @@ class SpatialMechanism:
         linear_velocity0: np.ndarray | Mapping | None = None,
         angular_velocity0_body: np.ndarray | Mapping | None = None,
         loads: Iterable[RigidBodyLoad] = (),
-        interactions: Iterable[RigidBodyPairInteraction] = (),
+        interactions: Iterable[RigidBodyPairInteraction | RigidBodyPairTorque] = (),
         gravity_world: ArrayLike3 = (0.0, 0.0, 0.0),
         inertia_tensors_body: np.ndarray | None = None,
         stabilization_frequency: float = 0.0,
@@ -737,7 +738,8 @@ class SpatialMechanism:
         """Integrate six-DOF rigid-body dynamics for any joint set.
 
         One entry point covers free bodies (no joints), bodies coupled by
-        ``pair_interaction`` forces, and jointed or driven mechanisms.
+        ``pair_interaction`` forces or ``pair_torque`` moments, and jointed or
+        driven mechanisms.
         Initial velocities are center-of-mass world velocity and body-frame
         angular velocity, as ``(nbody, 3)`` arrays (the ground body is a row
         too) or dicts keyed by body name or handle; omitted bodies start at
@@ -995,7 +997,10 @@ class SpatialMechanism:
         provenance = result.provenance
         if self._drives or self._revolute_drives:
             reason = "skipped: drives do work on the system"
-        elif provenance.get("load_descriptors") or provenance.get("interaction_descriptors"):
+        elif (
+            provenance.get("load_descriptors") or provenance.get("interaction_descriptors")
+            or provenance.get("torque_pair_descriptors")
+        ):
             reason = "skipped: applied loads and interactions are not treated as potentials"
         else:
             reason = None
@@ -1175,6 +1180,17 @@ class SpatialMechanism:
             self._idx(body_i), self._idx(body_j), force_on_i_world,
             point_i_from_com_body, point_j_from_com_body, name,
         )
+
+    def pair_torque(
+        self, body_i, body_j, torque_on_i_world, *, name: str = "torque_pair",
+    ) -> RigidBodyPairTorque:
+        """Create an equal-and-opposite internal torque pair for ``simulate(interactions=...)``.
+
+        ``torque_on_i_world`` is a world-frame torque on body i (a constant or
+        ``f(t, poses, linear_velocities, angular_velocities_body)``); body j
+        receives its negative, so the pair never adds a net moment.
+        """
+        return RigidBodyPairTorque(self._idx(body_i), self._idx(body_j), torque_on_i_world, name)
 
     def simulate_coupled_rigid_bodies(
         self, t: np.ndarray, *, linear_velocity0=None,

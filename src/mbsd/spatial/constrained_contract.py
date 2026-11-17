@@ -1,7 +1,8 @@
-"""Strict portable validation for constrained spatial dynamics schemas v2 and v3.
+"""Strict portable validation for constrained spatial dynamics schemas v2-v4.
 
 Schema v3 adds parallel-axes and revolute-drive rows, results without
-constraints (free bodies), and the ``drive_efforts`` block.
+constraints (free bodies), and the ``drive_efforts`` block. Schema v4 adds
+torque pairs (``interaction_torque_world``).
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from .vocabulary import Quaternion
 
 V2_LAYOUT_KINDS = {"ground", "spherical", "fixed", "revolute", "drive"}
 V3_LAYOUT_KINDS = V2_LAYOUT_KINDS | {"parallel_axes", "revolute_drive"}
+V4_LAYOUT_KINDS = V3_LAYOUT_KINDS
 
 
 def validate_constrained_payload_v2(
@@ -65,6 +67,13 @@ def validate_constrained_payload_v2(
         interactions = interactions.reshape(len(times), 0, 3)
     if interactions.shape != (len(times), len(interaction_descriptors), 3) or not np.all(np.isfinite(interactions)):
         raise ValueError("interaction_force_world has invalid shape or values")
+    torque_descriptors = provenance.get("torque_pair_descriptors", []) if schema_version >= 4 else []
+    if schema_version >= 4:
+        torques = np.asarray(payload.get("interaction_torque_world"), dtype=float)
+        if not torque_descriptors and torques.size == 0:
+            torques = torques.reshape(len(times), 0, 3)
+        if torques.shape != (len(times), len(torque_descriptors), 3) or not np.all(np.isfinite(torques)):
+            raise ValueError("interaction_torque_world has invalid shape or values")
 
     reaction = np.stack([
         np.concatenate((body["arrays"]["reaction_force_world"], body["arrays"]["reaction_torque_body"]), axis=1)
@@ -82,6 +91,9 @@ def validate_constrained_payload_v2(
         "applied_torque_samples": np.stack([body["arrays"]["applied_torque_body"] for body in bodies], axis=1).tolist(),
         "interaction_force_samples": interactions.tolist(),
     }
+    if torque_descriptors:
+        excitation_payload["torque_pairs"] = torque_descriptors
+        excitation_payload["interaction_torque_samples"] = torques.tolist()
     if payload["excitation_id"] != _identity(excitation_payload):
         raise ValueError("excitation_id does not match constrained excitation histories")
     simulation_payload = {
@@ -173,13 +185,20 @@ def _provenance(value, schema_version=2):
     for name in ("load_descriptors", "interaction_descriptors", "drive_samples"):
         if not isinstance(value[name], list):
             raise ValueError(f"provenance.{name} must be a list")
+    if schema_version >= 4:
+        descriptors = value.get("torque_pair_descriptors")
+        if not isinstance(descriptors, list) or any(
+            not isinstance(item, Mapping) or item.get("torque_pair") != "equal_and_opposite" or item.get("frame") != "world"
+            for item in descriptors
+        ):
+            raise ValueError("provenance.torque_pair_descriptors is invalid")
     return result
 
 
 def _layout(value, schema_version=2):
     if not isinstance(value, list) or (schema_version < 3 and not value):
         raise ValueError("constraint_layout must be a non-empty list")
-    kinds = V3_LAYOUT_KINDS if schema_version >= 3 else V2_LAYOUT_KINDS
+    kinds = V4_LAYOUT_KINDS if schema_version >= 4 else V3_LAYOUT_KINDS if schema_version >= 3 else V2_LAYOUT_KINDS
     for row, item in enumerate(value):
         if not isinstance(item, Mapping) or item.get("row") != row or item.get("kind") not in kinds:
             raise ValueError("constraint_layout contains an invalid row")

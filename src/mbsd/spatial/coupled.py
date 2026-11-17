@@ -68,6 +68,53 @@ class RigidBodyPairInteraction:
 
 
 @dataclass(frozen=True)
+class RigidBodyPairTorque:
+    """Equal-and-opposite world torque between two bodies: an internal moment.
+
+    ``torque_on_i_world`` acts on body i and its negative on body j, so the
+    pair adds no net force and no net moment to the system (Euler's law on
+    the whole mechanism still closes). It is a constant vector or a law
+    ``f(t, poses, linear_velocities, angular_velocities_body)`` returning the
+    world-frame torque on body i. Use it for a damper or spring acting across
+    a revolute, a motor torque between a rotor and its housing, or an
+    anti-roll bar's twist, without leaving the reaction out.
+    """
+
+    body_i: int
+    body_j: int
+    torque_on_i_world: Iterable[float] | PairForceLaw
+    name: str = "torque_pair"
+
+    def __post_init__(self) -> None:
+        for name in ("body_i", "body_j"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or int(value) < 0:
+                raise ValueError(f"{name} must be a non-negative integer")
+            object.__setattr__(self, name, int(value))
+        if self.body_i == self.body_j:
+            raise ValueError("torque pair requires two different bodies")
+        if not self.name:
+            raise ValueError("torque pair name must be non-empty")
+        if not callable(self.torque_on_i_world):
+            object.__setattr__(self, "torque_on_i_world", _vector(self.torque_on_i_world, "torque_on_i_world"))
+
+    def evaluate(self, t, poses, velocities, angular_velocities):
+        value = (
+            self.torque_on_i_world(t, poses, velocities, angular_velocities)
+            if callable(self.torque_on_i_world) else self.torque_on_i_world
+        )
+        return _vector(value, f"torque pair {self.name!r} torque")
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name, "body_i": self.body_i, "body_j": self.body_j,
+            "frame": "world", "torque_pair": "equal_and_opposite",
+            "kind": "runtime_law" if callable(self.torque_on_i_world) else "constant",
+            "torque_on_i_world": None if callable(self.torque_on_i_world) else self.torque_on_i_world.tolist(),
+        }
+
+
+@dataclass(frozen=True)
 class CoupledRigidBodyDynamicsResult:
     t: np.ndarray
     poses: tuple[tuple[Pose3D, ...], ...]

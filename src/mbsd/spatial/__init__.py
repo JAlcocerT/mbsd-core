@@ -62,6 +62,7 @@ from .coupled import (
     CoupledRigidBodyDynamicsResult,
     load_coupled_result_payload,
     RigidBodyPairInteraction,
+    RigidBodyPairTorque,
     validate_coupled_result_payload,
 )
 from .constrained import (

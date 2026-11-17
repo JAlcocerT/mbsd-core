@@ -137,3 +137,105 @@ def test_planar_kinematics_follows_the_table_at_its_samples(interpolation):
     m.coordinate_drive(slider, "x", law=Tabulated(HOLD_TIMES, HOLD_VALUES, interpolation=interpolation))
     result = m.solve_kinematics(np.array(HOLD_TIMES))
     assert np.allclose(result.q[3], HOLD_VALUES, atol=1e-10)
+
+
+# --- 3. Equal-and-opposite torque pairs ---------------------------------------
+
+from mbsd.spatial import (  # noqa: E402
+    Pose3D, Quaternion, RigidBodyPairTorque, validate_constrained_result_payload,
+)
+
+
+def _two_free_bodies():
+    m = Mechanism.spatial()
+    a = m.body("a", mass=2.0, inertia=(0.10, 0.20, 0.30), pose=Pose3D((0.3, 0.0, 0.0), Quaternion.identity()))
+    b = m.body("b", mass=1.0, inertia=(0.05, 0.07, 0.04), pose=Pose3D((-0.4, 0.2, 0.1), Quaternion.identity()))
+    return m, a, b
+
+
+def _torque_law(t, poses, velocities, omegas):
+    return (0.3 * np.sin(3.0 * t), 0.2 * np.cos(2.0 * t), -0.1)
+
+
+def _angular_momentum(m, result):
+    masses = np.array([body.mass for body in m._bodies])
+    momentum = np.einsum("b,tbi->tbi", masses, result.linear_velocity)
+    total = np.cross(result.center_of_mass_position, momentum).sum(axis=1)
+    for step, poses in enumerate(result.poses):
+        for index, pose in enumerate(poses):
+            spin = result.inertia_tensor_body[index] @ result.angular_velocity_body[step, index]
+            total[step] += pose.rotation.to_rotation_matrix() @ spin
+    return total
+
+
+def test_torque_pair_is_equal_and_opposite_and_conserves_angular_momentum():
+    m, a, b = _two_free_bodies()
+    pair = m.pair_torque(a, b, _torque_law, name="twist")
+    assert isinstance(pair, RigidBodyPairTorque)
+    times = np.linspace(0.0, 2.0, 81)
+    result = m.simulate(
+        times, interactions=[pair],
+        linear_velocity0={"a": (0.1, 0.0, 0.0), "b": (-0.2, 0.0, 0.0)},
+        angular_velocity0_body={"a": (0.0, 1.0, 0.5)},
+        rtol=1e-11, atol=1e-13,
+    )
+    expected = np.array([_torque_law(t, None, None, None) for t in times])
+    assert np.allclose(result.interaction_torque_world[:, 0], expected)
+    for step, poses in enumerate(result.poses):
+        on_a = poses[0].rotation.to_rotation_matrix() @ result.applied_torque_body[step, 0]
+        on_b = poses[1].rotation.to_rotation_matrix() @ result.applied_torque_body[step, 1]
+        assert np.allclose(on_a, expected[step]) and np.allclose(on_b, -expected[step])
+    momentum = _angular_momentum(m, result)
+    assert np.max(np.abs(momentum - momentum[0])) < 1e-9
+    assert m.check(result).passed
+
+
+def test_one_sided_torque_breaks_the_balance_that_the_pair_keeps():
+    m, a, b = _two_free_bodies()
+    load = m.rigid_body_load(a, torque=(0.0, 0.0, -0.1), torque_frame="world")
+    result = m.simulate(np.linspace(0.0, 1.0, 11), loads=[load], rtol=1e-11, atol=1e-13)
+    momentum = _angular_momentum(m, result)
+    assert abs((momentum[-1] - momentum[0])[2] + 0.1) < 1e-8  # the missing reaction shows up
+
+
+def test_revolute_spring_damper_matches_the_damped_oscillator():
+    stiffness, damping, inertia, theta0 = 4.0, 0.12, 0.05, 0.3
+    m = Mechanism.spatial()
+    ground = m.ground()
+    rotor = m.body(
+        "rotor", mass=1.0, inertia=(0.2, 0.2, inertia),
+        pose=Pose3D((0.0, 0.0, 0.0), Quaternion.from_axis_angle((0.0, 0.0, 1.0), theta0)),
+    )
+    m.revolute(ground, rotor, name="hinge")
+
+    def spring_damper(t, poses, velocities, omegas):
+        w, _, _, z = poses[1].rotation.as_array()
+        angle = 2.0 * np.arctan2(z, w)
+        rate = (poses[1].rotation.to_rotation_matrix() @ omegas[1])[2]
+        return (0.0, 0.0, stiffness * angle + damping * rate)  # on the ground; the rotor gets the negative
+
+    times = np.linspace(0.0, 3.0, 301)
+    result = m.simulate(times, interactions=[m.pair_torque(ground, rotor, spring_damper, name="hinge-spring")], rtol=1e-11, atol=1e-13)
+    angle = np.array([2.0 * np.arctan2(pose[1].rotation.z, pose[1].rotation.w) for pose in result.poses])
+    natural = np.sqrt(stiffness / inertia)
+    zeta = damping / (2.0 * np.sqrt(stiffness * inertia))
+    damped = natural * np.sqrt(1.0 - zeta**2)
+    exact = theta0 * np.exp(-zeta * natural * times) * (
+        np.cos(damped * times) + zeta * natural / damped * np.sin(damped * times)
+    )
+    assert np.max(np.abs(angle - exact)) < 1e-7
+    # The ground carries the reaction: hinge reaction moment plus the pair's torque on it cancel.
+    on_ground = result.reaction_torque_body[:, 0, 2] + result.applied_torque_body[:, 0, 2]
+    assert np.max(np.abs(on_ground)) < 1e-8
+
+
+def test_torque_pair_payload_round_trips_and_rejects_tampering():
+    m, a, b = _two_free_bodies()
+    result = m.simulate(np.linspace(0.0, 0.5, 6), interactions=[m.pair_torque(a, b, (0.0, 0.1, 0.0), name="constant")])
+    payload = json.loads(json.dumps(m.constrained_result_to_dict(result)))
+    assert payload["schema_version"] == 4
+    assert validate_constrained_result_payload(payload)["interaction_torque_world"] == payload["interaction_torque_world"]
+    tampered = json.loads(json.dumps(payload))
+    tampered["interaction_torque_world"][2][0][1] = 0.2
+    with pytest.raises(ValueError, match="excitation_id"):
+        validate_constrained_result_payload(tampered)

@@ -470,6 +470,9 @@
       "RigidBodyPairInteraction": {
         "status": "stable"
       },
+      "RigidBodyPairTorque": {
+        "status": "stable"
+      },
       "SPATIAL_MODEL_SCHEMA": {
         "status": "stable"
       },
@@ -733,6 +736,9 @@
         "status": "stable"
       },
       "pair_interaction": {
+        "status": "stable"
+      },
+      "pair_torque": {
         "status": "stable"
       },
       "parallel_axes": {
