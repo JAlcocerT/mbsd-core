@@ -7,8 +7,8 @@ from dataclasses import dataclass
 import numpy as np
 
 from .vocabulary import (
-    FixedJoint3D, Frame3D, ParallelAxesJoint3D, Pose3D, Quaternion, RevoluteJoint3D,
-    SphericalJoint3D,
+    FixedJoint3D, Frame3D, ParallelAxesJoint3D, Pose3D, PrismaticJoint3D, Quaternion,
+    RevoluteJoint3D, SphericalJoint3D,
 )
 
 
@@ -145,6 +145,46 @@ def parallel_axes_descriptor_residual(
     return 2.0 * relative[1:3]
 
 
+def prismatic_joint_descriptor_residual(
+    joint: PrismaticJoint3D,
+    poses: list[Pose3D] | tuple[Pose3D, ...],
+) -> np.ndarray:
+    """Return two transverse-offset and three orientation residuals for a slider.
+
+    The offset rows are the local X and Y of frame j's origin seen from frame
+    i; the orientation rows are the fixed-joint rotation vector between the
+    frames.
+    """
+    if not isinstance(joint, PrismaticJoint3D):
+        raise TypeError("joint must be a PrismaticJoint3D")
+    frame_i = _joint_frame_pose(joint.body_i, joint.frame_i, poses)
+    frame_j = _joint_frame_pose(joint.body_j, joint.frame_j, poses)
+    offset_local = frame_i.rotation.inverse().rotate(frame_j.translation - frame_i.translation)
+    rotation_vector = _rotation_vector(frame_j.rotation.inverse().compose(frame_i.rotation))
+    return np.concatenate((offset_local[:2], rotation_vector))
+
+
+def prismatic_joint_displacement(
+    joint: PrismaticJoint3D,
+    poses: list[Pose3D] | tuple[Pose3D, ...],
+) -> float:
+    """Displacement of frame j's origin along frame i's local Z (m)."""
+    if not isinstance(joint, PrismaticJoint3D):
+        raise TypeError("joint must be a PrismaticJoint3D")
+    frame_i = _joint_frame_pose(joint.body_i, joint.frame_i, poses)
+    frame_j = _joint_frame_pose(joint.body_j, joint.frame_j, poses)
+    return float(frame_i.rotation.inverse().rotate(frame_j.translation - frame_i.translation)[2])
+
+
+def prismatic_joint_axis_world(
+    joint: PrismaticJoint3D,
+    poses: list[Pose3D] | tuple[Pose3D, ...],
+) -> np.ndarray:
+    """World direction of the slide axis (frame i local Z)."""
+    frame_i = _joint_frame_pose(joint.body_i, joint.frame_i, poses)
+    return frame_i.rotation.rotate((0.0, 0.0, 1.0))
+
+
 def revolute_joint_angle(
     joint: RevoluteJoint3D,
     poses: list[Pose3D] | tuple[Pose3D, ...],
@@ -168,7 +208,7 @@ def revolute_joint_axis_world(
 
 
 def joint_residual_jacobian(
-    joint: SphericalJoint3D | FixedJoint3D | RevoluteJoint3D | ParallelAxesJoint3D,
+    joint: SphericalJoint3D | FixedJoint3D | RevoluteJoint3D | ParallelAxesJoint3D | PrismaticJoint3D,
     poses: list[Pose3D] | tuple[Pose3D, ...],
     *,
     step: float = 1e-7,
@@ -181,9 +221,9 @@ def joint_residual_jacobian(
     the local SO(3) logarithm chart and rejects the ambiguous 180-degree branch.
     """
     if not isinstance(
-        joint, (SphericalJoint3D, FixedJoint3D, RevoluteJoint3D, ParallelAxesJoint3D)
+        joint, (SphericalJoint3D, FixedJoint3D, RevoluteJoint3D, ParallelAxesJoint3D, PrismaticJoint3D)
     ):
-        raise TypeError("joint must be spherical, fixed, revolute, or parallel_axes")
+        raise TypeError("joint must be spherical, fixed, revolute, parallel_axes, or prismatic")
     if not isinstance(poses, (list, tuple)) or not all(
         isinstance(pose, Pose3D) for pose in poses
     ):
@@ -197,7 +237,39 @@ def joint_residual_jacobian(
         return _fixed_joint_residual_jacobian(joint, poses)
     if isinstance(joint, ParallelAxesJoint3D):
         return _revolute_joint_residual_jacobian(joint, poses)[3:]
+    if isinstance(joint, PrismaticJoint3D):
+        return np.vstack((
+            prismatic_offset_jacobian(joint, poses)[:2],
+            _fixed_joint_residual_jacobian(joint, poses)[3:],
+        ))
     return _revolute_joint_residual_jacobian(joint, poses)
+
+
+def prismatic_offset_jacobian(
+    joint: PrismaticJoint3D,
+    poses: list[Pose3D] | tuple[Pose3D, ...],
+) -> np.ndarray:
+    """Jacobian of frame j's origin in frame i coordinates (3 rows: x, y, slide).
+
+    Over the same world pose increments as ``joint_residual_jacobian``. Row 2
+    is the slide displacement, used by prismatic drives.
+    """
+    frame_i = _joint_frame_pose(joint.body_i, joint.frame_i, poses)
+    frame_j = _joint_frame_pose(joint.body_j, joint.frame_j, poses)
+    to_local = frame_i.rotation.to_rotation_matrix().T
+    separation = frame_j.translation - frame_i.translation
+    result = np.zeros((3, 6 * len(poses)))
+    if joint.body_i is not None:
+        offset = _body_pose(joint.body_i, poses).rotation.rotate(joint.frame_i.translation)
+        start = 6 * joint.body_i
+        result[:, start : start + 3] -= to_local
+        result[:, start + 3 : start + 6] += to_local @ (_skew(separation) + _skew(offset))
+    if joint.body_j is not None:
+        offset = _body_pose(joint.body_j, poses).rotation.rotate(joint.frame_j.translation)
+        start = 6 * joint.body_j
+        result[:, start : start + 3] += to_local
+        result[:, start + 3 : start + 6] -= to_local @ _skew(offset)
+    return result
 
 
 def _spherical_joint_residual_jacobian(
@@ -225,7 +297,7 @@ def _skew(vector: np.ndarray) -> np.ndarray:
 
 
 def _fixed_joint_residual_jacobian(
-    joint: FixedJoint3D,
+    joint: FixedJoint3D | PrismaticJoint3D,
     poses: list[Pose3D] | tuple[Pose3D, ...],
 ) -> np.ndarray:
     frame_i = _joint_frame_pose(joint.body_i, joint.frame_i, poses)

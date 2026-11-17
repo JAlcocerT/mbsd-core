@@ -91,6 +91,14 @@ def _spatial_with(interpolation):
     return m
 
 
+def _as_spatial_model_v4(payload):
+    """Relabel a v5 payload as v4 with v4 headers, leaving its v5-only content."""
+    v4 = json.loads(json.dumps(payload))
+    headers = Mechanism.spatial().to_dict()
+    v4.update(schema_version=4, conventions=headers["conventions"], capabilities=headers["capabilities"])
+    return v4
+
+
 def test_spatial_model_version_follows_the_features_used():
     cubic = _spatial_with("cubic").to_dict()
     pchip = _spatial_with("pchip").to_dict()
@@ -99,9 +107,8 @@ def test_spatial_model_version_follows_the_features_used():
     rebuilt = SpatialMechanism.from_dict(json.loads(json.dumps(pchip)))
     assert rebuilt._drives[0].law.interpolation == "pchip"
     assert rebuilt.model_id() == _spatial_with("pchip").model_id()
-    downgraded = dict(pchip, schema_version=4)
     with pytest.raises(ValueError, match="schema_version 5"):
-        SpatialMechanism.from_dict(downgraded)
+        SpatialMechanism.from_dict(_as_spatial_model_v4(pchip))
 
 
 def test_planar_mechanism_version_follows_the_features_used():
@@ -306,3 +313,138 @@ def test_counted_rows_match_the_evaluated_residual_for_every_joint_kind():
     assert m._constraint_row_count() == len(m.constraint_residual(poses, 0.3))
     assert len(m.constraint_time_derivative(poses, 0.3)) == len(m.constraint_residual(poses, 0.3))
     assert len(m.constraint_second_time_derivative(poses, 0.3)) == len(m.constraint_residual(poses, 0.3))
+
+
+# --- 4. Spatial prismatic joint -----------------------------------------------
+
+from mbsd.spatial import PrismaticJoint3D, SpatialPrismaticDrive  # noqa: E402
+from mbsd.spatial.kinematics import _perturb_pose, joint_residual_jacobian, prismatic_joint_displacement  # noqa: E402
+
+GRAVITY = np.array((0.0, 0.0, -9.81))
+
+
+def _random_rotation(rng):
+    return Quaternion.from_axis_angle(rng.normal(size=3), rng.uniform(-1.2, 1.2))
+
+
+def test_prismatic_jacobian_is_analytic_and_has_five_independent_rows():
+    rng = np.random.default_rng(11)
+    for body_i in (0, None):
+        poses = (Pose3D(rng.normal(size=3), _random_rotation(rng)), Pose3D(rng.normal(size=3), _random_rotation(rng)))
+        frame_i = Pose3D(rng.normal(size=3) * 0.2, _random_rotation(rng))
+        target = frame_i.rotation if body_i is None else poses[0].rotation.compose(frame_i.rotation)
+        frame_j = Pose3D(rng.normal(size=3) * 0.2, poses[1].rotation.inverse().compose(target).compose(
+            Quaternion.from_axis_angle((1.0, 2.0, 3.0), 0.05)))
+        joint = PrismaticJoint3D("slide", body_i, 1, frame_i, frame_j)
+        analytic = joint_residual_jacobian(joint, poses)
+        numeric = np.zeros_like(analytic)
+        for body in range(2):
+            for coordinate in range(6):
+                plus, minus = list(poses), list(poses)
+                plus[body] = _perturb_pose(poses[body], coordinate, 1e-6)
+                minus[body] = _perturb_pose(poses[body], coordinate, -1e-6)
+                numeric[:, 6 * body + coordinate] = (joint.residual(tuple(plus)) - joint.residual(tuple(minus))) / 2e-6
+        assert np.max(np.abs(analytic - numeric)) < 1e-8
+        assert np.linalg.matrix_rank(analytic) == 5
+
+
+def _incline(angle=0.4, drive=None):
+    m = Mechanism.spatial()
+    ground = m.ground()
+    # Slide axis: frame-i local Z turned to point down the incline in the x-z plane.
+    tilt = Quaternion.from_axis_angle((0.0, 1.0, 0.0), np.pi / 2 + angle)
+    block = m.body("block", mass=2.0, inertia=(0.1, 0.2, 0.3), pose=Pose3D((0.0, 0.0, 0.0), tilt))
+    joint = m.prismatic(ground, block, frame_i=Pose3D((0.0, 0.0, 0.0), tilt), name="rail")
+    if drive is not None:
+        m.prismatic_drive(joint, law=drive, name="push")
+    axis = tilt.rotate((0.0, 0.0, 1.0))
+    return m, joint, axis
+
+
+def test_block_slides_down_an_incline_at_g_sin_alpha():
+    m, joint, axis = _incline()
+    assert m.validate(np.linspace(0.0, 1.0, 11)).degrees_of_freedom == 1
+    times = np.linspace(0.0, 1.0, 11)
+    result = m.simulate(times, gravity_world=GRAVITY, rtol=1e-11, atol=1e-13)
+    along = float(GRAVITY @ axis)
+    displacement = np.array([prismatic_joint_displacement(joint, poses) for poses in result.poses])
+    assert np.max(np.abs(displacement - 0.5 * along * times**2)) < 1e-9
+    # The rail only pushes across the axis and holds the orientation.
+    reaction = result.reaction_force_world[:, 1]
+    assert np.max(np.abs(reaction @ axis)) < 1e-9
+    assert np.allclose(reaction, 2.0 * (along * axis - GRAVITY), atol=1e-8)
+    assert np.max(np.abs(result.angular_velocity_body[:, 1])) < 1e-10
+    assert m.check(result).passed
+
+
+def test_prismatic_drive_follows_its_law_and_reports_the_axial_force():
+    law = Polynomial((0.0, 0.1, 0.6, -0.2))
+    m, joint, axis = _incline(drive=law)
+    assert isinstance(m._prismatic_drives[0], SpatialPrismaticDrive)
+    times = np.linspace(0.0, 1.0, 11)
+    result = m.simulate(times, gravity_world=GRAVITY, rtol=1e-11, atol=1e-13)
+    displacement = np.array([prismatic_joint_displacement(joint, poses) for poses in result.poses])
+    assert np.max(np.abs(displacement - np.array([law.value(t) for t in times]))) < 1e-9
+    effort = m.drive_efforts(result)["push"]
+    expected = 2.0 * (np.array([law.acceleration(t) for t in times]) - GRAVITY @ axis)
+    assert effort["effort_units"] == "N"
+    assert np.max(np.abs(effort["effort"] - expected)) < 1e-6
+    payload = json.loads(json.dumps(m.constrained_result_to_dict(result)))
+    assert [row["kind"] for row in payload["constraint_layout"]][-1] == "prismatic_drive"
+    validate_constrained_result_payload(payload)
+    kinematic = m.solve_kinematics(times)
+    assert np.max(np.abs(kinematic.linear_velocity[:, 1] @ axis - [law.velocity(t) for t in times])) < 1e-9
+
+
+def test_rack_emulation_of_short_37_matches_the_native_joint():
+    law = Polynomial((0.0, 0.05, 0.3))
+    times = np.linspace(0.0, 1.0, 11)
+    rack_mass, marker_mass = 3.0, 0.2
+
+    native = Mechanism.spatial()
+    ground = native.ground()
+    rack = native.body("rack", mass=rack_mass, inertia=(0.1, 0.01, 0.1))
+    slide = native.prismatic(ground, rack, frame_i=Pose3D((0.0, 0.0, 0.0), Quaternion.from_axis_angle((1.0, 0.0, 0.0), -np.pi / 2)),
+                             frame_j=Pose3D((0.0, 0.0, 0.0), Quaternion.from_axis_angle((1.0, 0.0, 0.0), -np.pi / 2)), name="rack")
+    native.prismatic_drive(slide, law=law, name="steer")
+    native_result = native.simulate(times, gravity_world=GRAVITY, rtol=1e-11, atol=1e-13)
+
+    # #37: tilt held by parallel_axes, x and z held by drives, yaw held by a
+    # marker body on a fixed joint whose y is driven with the rack.
+    emulated = Mechanism.spatial()
+    ground = emulated.ground()
+    rack = emulated.body("rack", mass=rack_mass, inertia=(0.1, 0.01, 0.1))
+    marker = emulated.body("marker", mass=marker_mass, inertia=(1e-3, 1e-3, 1e-3), pose=Pose3D((0.5, 0.0, 0.0), Quaternion.identity()))
+    emulated.parallel_axes(ground, rack, name="tilt")
+    emulated.fixed(rack, marker, frame_i=Pose3D((0.5, 0.0, 0.0), Quaternion.identity()), name="marker-weld")
+    emulated.coordinate_drive(rack, "x", law=Polynomial((0.0,)), name="hold-x")
+    emulated.coordinate_drive(rack, "z", law=Polynomial((0.0,)), name="hold-z")
+    emulated.coordinate_drive(rack, "y", law=law, name="steer")
+    emulated.coordinate_drive(marker, "y", law=law, name="yaw-lock")
+    emulated_result = emulated.simulate(times, gravity_world=GRAVITY, rtol=1e-11, atol=1e-13)
+
+    native_y = native_result.center_of_mass_position[:, 1, 1]
+    assert np.max(np.abs(native_y - emulated_result.center_of_mass_position[:, 1, 1])) < 1e-9
+    assert np.max(np.abs(native_y - [law.value(t) for t in times])) < 1e-9
+    acceleration = np.array([law.acceleration(t) for t in times])
+    native_force = native.drive_efforts(native_result)["steer"]["effort"]
+    efforts = emulated.drive_efforts(emulated_result)
+    emulated_force = efforts["steer"]["effort"] + efforts["yaw-lock"]["effort"]
+    assert np.max(np.abs(native_force - rack_mass * acceleration)) < 1e-6
+    assert np.max(np.abs(emulated_force - (rack_mass + marker_mass) * acceleration)) < 1e-6
+    # The native model needs 2 bodies and 2 constraint groups instead of 3 bodies and 7.
+    assert len(native.constraint_layout()) == 6 + 5 + 1
+
+
+def test_prismatic_models_are_written_as_spatial_model_v5():
+    m, joint, axis = _incline(drive=Polynomial((0.0, 0.2)))
+    payload = json.loads(json.dumps(m.to_dict()))
+    assert payload["schema_version"] == 5
+    assert payload["joints"][0]["kind"] == "prismatic"
+    rebuilt = SpatialMechanism.from_dict(payload)
+    assert rebuilt.model_id() == m.model_id()
+    assert rebuilt._prismatic_drives[0].law == m._prismatic_drives[0].law
+    with pytest.raises(ValueError, match="schema_version 5"):
+        SpatialMechanism.from_dict(_as_spatial_model_v4(payload))
+    plain = _every_joint_kind().to_dict()
+    assert plain["schema_version"] == 4 and "prismatic_drives" not in plain["metadata"]

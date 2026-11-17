@@ -15,7 +15,10 @@ import numpy as np
 from ..errors import MechanismSolveError, NotPortableError
 from ..reports import DEFAULT_MAX_STEPS, Check, CheckReport, Issue, ValidationReport, check_steps
 from ..planar.laws import MotionLaw, law_from_dict
-from .kinematics import joint_residual_jacobian, revolute_joint_angle, revolute_joint_axis_world
+from .kinematics import (
+    joint_residual_jacobian, prismatic_joint_displacement, prismatic_offset_jacobian,
+    revolute_joint_angle, revolute_joint_axis_world,
+)
 from .dynamics import (
     SpatialDynamicsResult,
     SpatialForce,
@@ -57,6 +60,7 @@ from .vocabulary import (
     Frame3D,
     ParallelAxesJoint3D,
     Pose3D,
+    PrismaticJoint3D,
     Quaternion,
     RevoluteJoint3D,
     SpatialBody,
@@ -70,7 +74,9 @@ RESULT_SCHEMA = "mbsd.spatial.kinematic_result"
 RESULT_SCHEMA_VERSION = 1
 DRIVE_DERIVATIVE_ATOL = 1e-7
 DRIVE_DERIVATIVE_RTOL = 1e-5
-_JOINT_ROWS = {SphericalJoint3D: 3, FixedJoint3D: 6, RevoluteJoint3D: 5, ParallelAxesJoint3D: 2}
+_JOINT_ROWS = {
+    SphericalJoint3D: 3, FixedJoint3D: 6, RevoluteJoint3D: 5, ParallelAxesJoint3D: 2, PrismaticJoint3D: 5,
+}
 
 
 @dataclass(frozen=True)
@@ -225,6 +231,37 @@ class SpatialRevoluteDrive:
 
 
 @dataclass(frozen=True)
+class SpatialPrismaticDrive:
+    """Prescribed displacement of a prismatic joint along its slide axis.
+
+    The displacement is frame j's origin along frame i's local Z. ``law`` is a
+    portable motion law; the drive force (N, on body j along the axis) is the
+    effort reported by ``drive_efforts``.
+    """
+
+    joint: str
+    law: MotionLaw
+    name: str = "prismatic-drive"
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("prismatic drive name must be non-empty")
+        if not isinstance(self.law, MotionLaw):
+            raise TypeError("law must be a MotionLaw such as ConstantSpeed or Tabulated")
+
+    portable = True
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "kind": "prismatic_drive",
+            "joint": self.joint,
+            "law": self.law.to_dict(),
+            "portable": True,
+            "name": self.name,
+        }
+
+
+@dataclass(frozen=True)
 class ConsistentVelocities:
     """Initial velocities that satisfy the velocity constraints.
 
@@ -347,10 +384,11 @@ class SpatialMechanism:
         self._bodies: list[SpatialBody] = []
         self._frames: list[Frame3D] = []
         self._joints: list[
-            SphericalJoint3D | FixedJoint3D | RevoluteJoint3D | ParallelAxesJoint3D
+            SphericalJoint3D | FixedJoint3D | RevoluteJoint3D | ParallelAxesJoint3D | PrismaticJoint3D
         ] = []
         self._drives: list[SpatialCoordinateDrive] = []
         self._revolute_drives: list[SpatialRevoluteDrive] = []
+        self._prismatic_drives: list[SpatialPrismaticDrive] = []
         self._ground: int | None = None
 
     @property
@@ -397,9 +435,13 @@ class SpatialMechanism:
                         ),
                     }
                 ),
+                # Kept as written by 0.9.8: kinematic-result v1 readers compare
+                # this list exactly. Prismatic joints (0.9.9) are flagged by
+                # "prismatic_joints" below, which those readers ignore.
                 "joint_types": ("spherical", "fixed", "revolute"),
+                "prismatic_joints": True,
                 "orientation_primitives": ("parallel_axes",),
-                "drive_kinds": ("coordinate_drive", "revolute_drive"),
+                "drive_kinds": ("coordinate_drive", "revolute_drive", "prismatic_drive"),
                 "drive_coordinates": ("x", "y", "z"),
                 "redundant_constraints": "rejected_by_validate",
                 "velocity_frame": "world",
@@ -525,6 +567,51 @@ class SpatialMechanism:
         self._add_joint(joint)
         return joint
 
+    def prismatic(
+        self,
+        body_i: int | SpatialBodyHandle | None,
+        body_j: int | SpatialBodyHandle | None,
+        *,
+        frame_i: Pose3D | None = None,
+        frame_j: Pose3D | None = None,
+        name: str | None = None,
+    ) -> PrismaticJoint3D:
+        """Let frame j slide along the local Z of frame i, with no relative rotation (5 rows).
+
+        Drive the slide with ``prismatic_drive(joint, law=...)``.
+        """
+        joint = PrismaticJoint3D(
+            name or f"prismatic-{len(self._joints)}",
+            self._idx_optional(body_i), self._idx_optional(body_j),
+            Pose3D.identity() if frame_i is None else frame_i,
+            Pose3D.identity() if frame_j is None else frame_j,
+        )
+        self._add_joint(joint)
+        return joint
+
+    def prismatic_drive(
+        self,
+        joint: PrismaticJoint3D | str,
+        *,
+        law: MotionLaw,
+        name: str | None = None,
+    ) -> SpatialPrismaticDrive:
+        """Prescribe the displacement of a prismatic joint with a portable law.
+
+        The displacement is frame j's origin along frame i's local Z, so
+        ``prismatic(ground, rack, frame_i=...)`` driven by a law moves the
+        rack along that axis; its force is reported by ``drive_efforts``.
+        """
+        joint_name = joint.name if isinstance(joint, PrismaticJoint3D) else str(joint)
+        target = next((item for item in self._joints if item.name == joint_name), None)
+        if not isinstance(target, PrismaticJoint3D):
+            raise ValueError(f"prismatic_drive needs a prismatic joint of this mechanism, got {joint_name!r}")
+        drive = SpatialPrismaticDrive(
+            joint_name, law, self._drive_name(name, f"prismatic-drive-{len(self._prismatic_drives)}")
+        )
+        self._prismatic_drives.append(drive)
+        return drive
+
     def coordinate_drive(
         self,
         body: int | SpatialBodyHandle,
@@ -592,7 +679,10 @@ class SpatialMechanism:
 
     def _drive_name(self, name: str | None, default: str) -> str:
         drive_name = name or default
-        if any(existing.name == drive_name for existing in (*self._drives, *self._revolute_drives)):
+        if any(
+            existing.name == drive_name
+            for existing in (*self._drives, *self._revolute_drives, *self._prismatic_drives)
+        ):
             raise ValueError(f"drive name {drive_name!r} is already in use")
         return drive_name
 
@@ -945,7 +1035,7 @@ class SpatialMechanism:
                     f"Drive {drive.name!r} uses Python callables and is not portable.",
                     "Pass law=ConstantSpeed/Polynomial/Tabulated instead.",
                 ))
-        for drive in (*self._drives, *self._revolute_drives):
+        for drive in (*self._drives, *self._revolute_drives, *self._prismatic_drives):
             domain = getattr(drive.law, "domain", None)
             if domain is not None and (t0 < domain[0] or t1 > domain[1]):
                 issues.append(Issue(
@@ -1003,7 +1093,7 @@ class SpatialMechanism:
             Check("torque_balance", torque_balance, balance_tol, torque_balance <= balance_tol),
         ]
         provenance = result.provenance
-        if self._drives or self._revolute_drives:
+        if self._drives or self._revolute_drives or self._prismatic_drives:
             reason = "skipped: drives do work on the system"
         elif (
             provenance.get("load_descriptors") or provenance.get("interaction_descriptors")
@@ -1261,6 +1351,9 @@ class SpatialMechanism:
             angle = revolute_joint_angle(self._joint_named(drive.joint), poses)
             error = angle - float(drive.law.value(t))
             values.append(float(np.arctan2(np.sin(error), np.cos(error))))
+        for drive in self._prismatic_drives:
+            displacement = prismatic_joint_displacement(self._joint_named(drive.joint), poses)
+            values.append(displacement - float(drive.law.value(t)))
         return np.asarray(values, dtype=float)
 
     def constraint_jacobian(
@@ -1288,6 +1381,8 @@ class SpatialMechanism:
             if joint.body_i is not None:
                 row[0, 6 * joint.body_i + 3 : 6 * joint.body_i + 6] -= axis
             rows.append(row)
+        for drive in self._prismatic_drives:
+            rows.append(prismatic_offset_jacobian(self._joint_named(drive.joint), poses)[2:3])
         return np.vstack(rows) if rows else np.zeros((0, self.ncoord))
 
     def constraint_time_derivative(
@@ -1300,6 +1395,9 @@ class SpatialMechanism:
             values[offset + index] = -_finite_scalar(drive.velocity(t), "drive velocity")
         offset += len(self._drives)
         for index, drive in enumerate(self._revolute_drives):
+            values[offset + index] = -_finite_scalar(drive.law.velocity(t), "drive velocity")
+        offset += len(self._revolute_drives)
+        for index, drive in enumerate(self._prismatic_drives):
             values[offset + index] = -_finite_scalar(drive.law.velocity(t), "drive velocity")
         return values
 
@@ -1315,6 +1413,9 @@ class SpatialMechanism:
         offset += len(self._drives)
         for index, drive in enumerate(self._revolute_drives):
             values[offset + index] = -_finite_scalar(drive.law.acceleration(t), "drive acceleration")
+        offset += len(self._revolute_drives)
+        for index, drive in enumerate(self._prismatic_drives):
+            values[offset + index] = -_finite_scalar(drive.law.acceleration(t), "drive acceleration")
         return values
 
     def _joint_row_offset(self) -> int:
@@ -1324,7 +1425,10 @@ class SpatialMechanism:
         )
 
     def _constraint_row_count(self) -> int:
-        return self._joint_row_offset() + len(self._drives) + len(self._revolute_drives)
+        return (
+            self._joint_row_offset() + len(self._drives) + len(self._revolute_drives)
+            + len(self._prismatic_drives)
+        )
 
     def model_diagnostics(
         self, poses: Iterable[Pose3D] | None = None, t: float = 0.0
@@ -1396,6 +1500,9 @@ class SpatialMechanism:
             if isinstance(joint, ParallelAxesJoint3D):
                 layout.extend(["rotation"] * 2)
                 continue
+            if isinstance(joint, PrismaticJoint3D):
+                layout.extend(["translation"] * 2 + ["rotation"] * 3)
+                continue
             layout.extend(["translation"] * 3)
             if isinstance(joint, FixedJoint3D):
                 layout.extend(["rotation"] * 3)
@@ -1403,20 +1510,25 @@ class SpatialMechanism:
                 layout.extend(["rotation"] * 2)
         layout.extend(["translation"] * len(self._drives))
         layout.extend(["rotation"] * len(self._revolute_drives))
+        layout.extend(["translation"] * len(self._prismatic_drives))
         return layout
 
     def to_spatial_model(self) -> SpatialModel:
+        metadata = {
+            "builder": "Mechanism.spatial",
+            "ground_body": self._ground,
+            "drives": [drive.as_dict() for drive in self._drives],
+            "revolute_drives": [drive.as_dict() for drive in self._revolute_drives],
+            "portable": self.portable,
+        }
+        if self._prismatic_drives:
+            # Only when present: a model without them is still written as v4.
+            metadata["prismatic_drives"] = [drive.as_dict() for drive in self._prismatic_drives]
         return SpatialModel(
             bodies=tuple(self._bodies),
             frames=tuple(self._frames),
             joints=tuple(self._joints),
-            metadata={
-                "builder": "Mechanism.spatial",
-                "ground_body": self._ground,
-                "drives": [drive.as_dict() for drive in self._drives],
-                "revolute_drives": [drive.as_dict() for drive in self._revolute_drives],
-                "portable": self.portable,
-            },
+            metadata=metadata,
         )
 
     @property
@@ -1451,6 +1563,10 @@ class SpatialMechanism:
             mechanism.revolute_drive(
                 drive["joint"], law=law_from_dict(_json_ready(drive["law"])), name=drive["name"]
             )
+        for drive in model.metadata.get("prismatic_drives") or ():
+            mechanism.prismatic_drive(
+                drive["joint"], law=law_from_dict(_json_ready(drive["law"])), name=drive["name"]
+            )
         return mechanism
 
     @classmethod
@@ -1481,6 +1597,7 @@ class SpatialMechanism:
         if isinstance(metadata, dict):
             metadata.pop("drives", None)
             metadata.pop("revolute_drives", None)
+            metadata.pop("prismatic_drives", None)
             metadata.pop("portable", None)
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()[:16]
@@ -1515,6 +1632,15 @@ class SpatialMechanism:
                     "velocity": [_finite_scalar(drive.law.velocity(float(t)), "drive velocity") for t in sampled_times],
                 }
                 for drive in self._revolute_drives
+            ]
+        if self._prismatic_drives:
+            payload["prismatic_drives"] = [
+                {
+                    "joint": drive.joint,
+                    "value": [_finite_scalar(drive.law.value(float(t)), "drive value") for t in sampled_times],
+                    "velocity": [_finite_scalar(drive.law.velocity(float(t)), "drive velocity") for t in sampled_times],
+                }
+                for drive in self._prismatic_drives
             ]
         encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
         return hashlib.sha256(encoded).hexdigest()[:16]
@@ -1580,7 +1706,8 @@ class SpatialMechanism:
         return _write_json(self.result_to_dict(result), path, indent)
 
     def _add_joint(
-        self, joint: SphericalJoint3D | FixedJoint3D | RevoluteJoint3D | ParallelAxesJoint3D
+        self,
+        joint: SphericalJoint3D | FixedJoint3D | RevoluteJoint3D | ParallelAxesJoint3D | PrismaticJoint3D,
     ) -> None:
         if any(existing.name == joint.name for existing in self._joints):
             raise ValueError(f"joint name {joint.name!r} is already in use")

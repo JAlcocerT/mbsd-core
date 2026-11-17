@@ -15,7 +15,8 @@ import numpy as np
 ArrayLike3 = Iterable[float]
 SPATIAL_MODEL_SCHEMA = "mbsd.spatial.model"
 # The newest spatial-model version. v5 is emitted only when a model needs a
-# v5 feature (a non-cubic tabulated law); every other model is written as v4.
+# v5 feature (a prismatic joint or drive, or a non-cubic tabulated law); every
+# other model is written as v4, unchanged from 0.9.8.
 SPATIAL_MODEL_SCHEMA_VERSION = 5
 SUPPORTED_SPATIAL_MODEL_SCHEMA_VERSIONS = (1, 2, 3, 4, 5)
 
@@ -366,8 +367,45 @@ class ParallelAxesJoint3D:
         return parallel_axes_descriptor_residual(self, poses)
 
 
-SpatialJoint3D = SphericalJoint3D | FixedJoint3D | RevoluteJoint3D | ParallelAxesJoint3D
-JOINT_TYPES = (SphericalJoint3D, FixedJoint3D, RevoluteJoint3D, ParallelAxesJoint3D)
+@dataclass(frozen=True)
+class PrismaticJoint3D:
+    """Five-row slider: frame j translates along the local Z of frame i only.
+
+    The two frames keep the same orientation (3 rows) and the origin of frame
+    j stays on the local-Z line of frame i (2 rows). The free coordinate is
+    the displacement of frame j's origin along that axis.
+    """
+
+    name: str
+    body_i: int | None
+    body_j: int | None
+    frame_i: Pose3D = field(default_factory=Pose3D.identity)
+    frame_j: Pose3D = field(default_factory=Pose3D.identity)
+
+    def __post_init__(self) -> None:
+        _validate_joint_name_and_bodies(self.name, self.body_i, self.body_j)
+        if not isinstance(self.frame_i, Pose3D) or not isinstance(self.frame_j, Pose3D):
+            raise TypeError("prismatic-joint frames must be Pose3D instances")
+
+    def as_dict(self, index: int | None = None) -> dict[str, Any]:
+        payload = {
+            "kind": "prismatic", "id": f"joint:{self.name}", "name": self.name,
+            "body_i": self.body_i, "body_j": self.body_j,
+            "frame_i": self.frame_i.as_dict(), "frame_j": self.frame_j.as_dict(),
+            "slide_axis": "local_z",
+        }
+        if index is not None:
+            payload["index"] = index
+        return payload
+
+    def residual(self, poses: list[Pose3D] | tuple[Pose3D, ...]) -> np.ndarray:
+        from .kinematics import prismatic_joint_descriptor_residual
+
+        return prismatic_joint_descriptor_residual(self, poses)
+
+
+SpatialJoint3D = SphericalJoint3D | FixedJoint3D | RevoluteJoint3D | ParallelAxesJoint3D | PrismaticJoint3D
+JOINT_TYPES = (SphericalJoint3D, FixedJoint3D, RevoluteJoint3D, ParallelAxesJoint3D, PrismaticJoint3D)
 
 
 @dataclass(frozen=True)
@@ -428,7 +466,7 @@ class SpatialModel:
         if not isinstance(joint, JOINT_TYPES):
             raise TypeError(
                 "joint must be a SphericalJoint3D, FixedJoint3D, RevoluteJoint3D, "
-                "or ParallelAxesJoint3D"
+                "ParallelAxesJoint3D or PrismaticJoint3D"
             )
         self._validate_joint_references(joint)
         return SpatialModel(
@@ -450,33 +488,23 @@ class SpatialModel:
         """The oldest spatial-model version that can express this model."""
         from ..planar.laws import uses_non_cubic_tables
 
-        if uses_non_cubic_tables(_json_ready(self.metadata)):
+        metadata = _json_ready(self.metadata)
+        if (
+            uses_non_cubic_tables(metadata)
+            or metadata.get("prismatic_drives")
+            or any(isinstance(joint, PrismaticJoint3D) for joint in self.joints)
+        ):
             return 5
         return 4
 
     def as_dict(self) -> dict[str, Any]:
+        version = self.schema_version()
         return {
             "schema": SPATIAL_MODEL_SCHEMA,
-            "schema_version": self.schema_version(),
+            "schema_version": version,
             "mbsd_version": _package_version(),
             "status": "experimental",
-            "capabilities": {
-                "pose_transforms": True,
-                "point_position": True,
-                "point_velocity": True,
-                "spherical_joint_residual": True,
-                "fixed_joint_residual": True,
-                "revolute_joint_residual": True,
-                "parallel_axes_residual": True,
-                "joint_residual_jacobian": {
-                    "spherical": "analytic",
-                    "fixed": "analytic",
-                    "revolute": "analytic",
-                    "parallel_axes": "analytic",
-                },
-                "general_spatial_solver": False,
-                "spatial_dynamics": False,
-            },
+            "capabilities": _model_capabilities(version),
             "dimension": 3,
             "units": {
                 "length": "m",
@@ -484,18 +512,7 @@ class SpatialModel:
                 "mass": "kg",
                 "inertia": "kg*m^2",
             },
-            "conventions": {
-                "world_frame": "right_handed_xyz",
-                "rotation": "active_body_to_world",
-                "quaternion_order": ["w", "x", "y", "z"],
-                "body_pose": "body_to_world",
-                "frame_pose": "parent_body_local; world_when_parent_body_is_null",
-                "fixed_joint_frames": "body_local; world_when_body_is_null",
-                "revolute_joint_frames": "body_local; world_when body is null; local_z is free",
-                "parallel_axes_frames": "body_local; world_when_body_is_null; local_z axes kept parallel",
-                "inertia": "principal_moments_about_com_in_body_frame",
-                "joint_points": "body_local_xyz; world_xyz_when_body_is_null",
-            },
+            "conventions": _model_conventions(version),
             "metadata": _json_ready(self.metadata),
             "bodies": [body.as_dict(index) for index, body in enumerate(self.bodies)],
             "frames": [frame.as_dict() for frame in self.frames],
@@ -515,6 +532,57 @@ class SpatialModel:
     def _validate_joint_references(self, joint: SpatialJoint3D) -> None:
         _validate_model_body_reference(joint.body_i, len(self.bodies), "joint body_i")
         _validate_model_body_reference(joint.body_j, len(self.bodies), "joint body_j")
+
+
+def _model_capabilities(version: int) -> dict[str, Any]:
+    """Capability record of a spatial model written as ``version`` (v4 or newer)."""
+    capabilities = {
+        "pose_transforms": True,
+        "point_position": True,
+        "point_velocity": True,
+        "spherical_joint_residual": True,
+        "fixed_joint_residual": True,
+        "revolute_joint_residual": True,
+        "parallel_axes_residual": True,
+        "joint_residual_jacobian": {
+            "spherical": "analytic",
+            "fixed": "analytic",
+            "revolute": "analytic",
+            "parallel_axes": "analytic",
+        },
+        "general_spatial_solver": False,
+        "spatial_dynamics": False,
+    }
+    if version >= 5:
+        capabilities["prismatic_joint_residual"] = True
+        capabilities["joint_residual_jacobian"]["prismatic"] = "analytic"
+    return capabilities
+
+
+def _model_conventions(version: int) -> dict[str, Any]:
+    """Conventions block of a spatial model written as ``version`` (v2 or newer)."""
+    conventions = {
+        "world_frame": "right_handed_xyz",
+        "rotation": "active_body_to_world",
+        "quaternion_order": ["w", "x", "y", "z"],
+        "body_pose": "body_to_world",
+        "frame_pose": "parent_body_local; world_when_parent_body_is_null",
+        "fixed_joint_frames": "body_local; world_when_body_is_null",
+        "revolute_joint_frames": "body_local; world_when body is null; local_z is free",
+        "parallel_axes_frames": "body_local; world_when_body_is_null; local_z axes kept parallel",
+        "inertia": "principal_moments_about_com_in_body_frame",
+        "joint_points": "body_local_xyz; world_xyz_when_body_is_null",
+    }
+    if version <= 3:
+        conventions.pop("parallel_axes_frames")
+    if version == 2:
+        conventions.pop("revolute_joint_frames")
+    if version >= 5:
+        conventions["prismatic_joint_frames"] = (
+            "body_local; world_when_body_is_null; frame_j slides along frame_i local_z, orientations equal"
+        )
+        conventions["tabulated_interpolation"] = "cubic unless the law gives interpolation: pchip or linear"
+    return conventions
 
 
 def validate_spatial_model_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -585,11 +653,7 @@ def _validate_spatial_model_v2(payload: Mapping[str, Any], schema_version: int) 
     }
     if payload.get("units") != expected_units:
         raise ValueError(f"units must be {expected_units!r}")
-    expected_conventions = dict(SpatialModel().as_dict()["conventions"])
-    if schema_version <= 3:
-        expected_conventions.pop("parallel_axes_frames", None)
-    if schema_version == 2:
-        expected_conventions.pop("revolute_joint_frames", None)
+    expected_conventions = _model_conventions(schema_version)
     if payload.get("conventions") != expected_conventions:
         raise ValueError("conventions must match the schema v2 spatial conventions")
     capabilities = payload.get("capabilities")
@@ -606,6 +670,8 @@ def _validate_spatial_model_v2(payload: Mapping[str, Any], schema_version: int) 
         expected_flags["revolute_joint_residual"] = True
     if schema_version >= 4:
         expected_flags["parallel_axes_residual"] = True
+    if schema_version >= 5:
+        expected_flags["prismatic_joint_residual"] = True
     if not isinstance(capabilities, Mapping) or any(
         capabilities.get(name) is not expected for name, expected in expected_flags.items()
     ):
@@ -616,6 +682,7 @@ def _validate_spatial_model_v2(payload: Mapping[str, Any], schema_version: int) 
         or jacobian_capabilities.get("fixed") not in {"finite_difference", "analytic"}
         or (schema_version >= 3 and jacobian_capabilities.get("revolute") != "analytic")
         or (schema_version >= 4 and jacobian_capabilities.get("parallel_axes") != "analytic")
+        or (schema_version >= 5 and jacobian_capabilities.get("prismatic") != "analytic")
     ):
         raise ValueError("joint_residual_jacobian capabilities are invalid")
     metadata = payload.get("metadata")
@@ -654,7 +721,11 @@ def _validate_spatial_model_v2(payload: Mapping[str, Any], schema_version: int) 
             raise ValueError("parallel_axes joints require spatial model schema_version 4")
         from ..planar.laws import uses_non_cubic_tables
 
-        if schema_version <= 4 and uses_non_cubic_tables(metadata):
+        if schema_version <= 4 and any(
+            isinstance(item, Mapping) and item.get("kind") == "prismatic" for item in payload["joints"]
+        ):
+            raise ValueError("prismatic joints require spatial model schema_version 5")
+        if schema_version <= 4 and (uses_non_cubic_tables(metadata) or metadata.get("prismatic_drives")):
             raise ValueError("tabulated interpolation other than cubic requires spatial model schema_version 5")
         joints = tuple(
             _joint_from_payload(item, index)
@@ -748,6 +819,14 @@ def _joint_from_payload(value: Any, index: int) -> SpatialJoint3D:
         if value.get("parallel_axis") != "local_z":
             raise ValueError("parallel_axes joint parallel_axis must be 'local_z'")
         return ParallelAxesJoint3D(
+            **common,
+            frame_i=_pose_from_payload(_required(value, "frame_i", "joint"), "frame_i"),
+            frame_j=_pose_from_payload(_required(value, "frame_j", "joint"), "frame_j"),
+        )
+    if kind == "prismatic":
+        if value.get("slide_axis") != "local_z":
+            raise ValueError("prismatic joint slide_axis must be 'local_z'")
+        return PrismaticJoint3D(
             **common,
             frame_i=_pose_from_payload(_required(value, "frame_i", "joint"), "frame_i"),
             frame_j=_pose_from_payload(_required(value, "frame_j", "joint"), "frame_j"),
@@ -849,7 +928,7 @@ def _validate_joint_members(joints: tuple[Any, ...]) -> None:
         if not isinstance(joint, JOINT_TYPES):
             raise TypeError(
                 f"joints[{index}] must be a SphericalJoint3D, FixedJoint3D, "
-                "RevoluteJoint3D, or ParallelAxesJoint3D"
+                "RevoluteJoint3D, ParallelAxesJoint3D or PrismaticJoint3D"
             )
 
 

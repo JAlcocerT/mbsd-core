@@ -185,12 +185,12 @@ def simulate_fixed_orientation(
         if force.body >= mechanism.nbody:
             raise IndexError(f"force body index {force.body} is out of range")
 
-    from .vocabulary import ParallelAxesJoint3D
+    from .vocabulary import ParallelAxesJoint3D, PrismaticJoint3D
 
-    if mechanism._revolute_drives or any(isinstance(joint, ParallelAxesJoint3D) for joint in mechanism._joints):
+    if mechanism._revolute_drives or mechanism._prismatic_drives or any(isinstance(joint, (ParallelAxesJoint3D, PrismaticJoint3D)) for joint in mechanism._joints):
         raise MechanismSolveError(
             "Fixed-orientation dynamics supports translation constraints only; "
-            "parallel_axes joints and revolute drives need simulate().",
+            "parallel_axes and prismatic joints and revolute or prismatic drives need simulate().",
             code="unsupported_capability",
             remediation="Use SpatialMechanism.simulate().",
         )

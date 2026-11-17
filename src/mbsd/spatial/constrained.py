@@ -99,9 +99,9 @@ def constrained_capabilities() -> Mapping[str, Any]:
         "solver_kind": "constrained_spatial_rigid_body_dynamics",
         "translation_dynamics": True, "orientation_dynamics": True,
         "multiple_bodies": True, "constraints": True,
-        "joint_types": ("spherical", "fixed", "revolute"),
+        "joint_types": ("spherical", "fixed", "revolute", "prismatic"),
         "orientation_primitives": ("parallel_axes",),
-        "drive_kinds": ("coordinate_drive", "revolute_drive"),
+        "drive_kinds": ("coordinate_drive", "revolute_drive", "prismatic_drive"),
         "drive_coordinates": ("x", "y", "z"),
         "redundant_constraints": "rejected",
         "unconstrained_bodies": True,
@@ -466,15 +466,16 @@ def drive_efforts(mechanism: SpatialMechanism, result: ConstrainedRigidBodyDynam
 
     A coordinate drive's effort is the force (N) it applies to its body along
     the driven world axis; a revolute drive's effort is the torque (N*m) it
-    applies to the joint's body j about the hinge axis (body i receives the
-    opposite). Both equal ``-lambda`` of the drive row; power is effort times
+    applies to the joint's body j about the hinge axis, and a prismatic
+    drive's effort the force (N) it applies to body j along the slide axis
+    (body i receives the opposite). Both equal ``-lambda`` of the drive row; power is effort times
     the prescribed velocity.
     """
     layout = _constraint_layout(mechanism, result.poses[0]) if layout is None else layout
     samples = {sample["name"]: sample for sample in _drive_samples(mechanism, result.t)}
     efforts = []
     for row in layout:
-        if row["kind"] not in {"drive", "revolute_drive"}:
+        if row["kind"] not in {"drive", "revolute_drive", "prismatic_drive"}:
             continue
         effort = -result.multipliers[:, row["row"]]
         velocity = np.asarray(samples[row["name"]]["velocity"], dtype=float)
@@ -547,6 +548,8 @@ def _capabilities_for(version: int) -> dict[str, Any]:
     if version <= 3:
         for key in _V4_CAPABILITY_KEYS:
             capabilities.pop(key)
+        capabilities["joint_types"] = ["spherical", "fixed", "revolute"]
+        capabilities["drive_kinds"] = ["coordinate_drive", "revolute_drive"]
     if version <= 2:
         for key in _V3_CAPABILITY_KEYS:
             capabilities.pop(key)
@@ -589,6 +592,7 @@ def _constraint_layout(mechanism, poses):
         "fixed": ("x", "y", "z", "rx", "ry", "rz"),
         "revolute": ("x", "y", "z", "rx", "ry"),
         "parallel_axes": ("rx", "ry"),
+        "prismatic": ("x", "y", "rx", "ry", "rz"),
     }
     for joint in mechanism._joints:
         kind = joint.as_dict()["kind"]
@@ -600,6 +604,9 @@ def _constraint_layout(mechanism, poses):
     for drive in mechanism._revolute_drives:
         joint = mechanism._joint_named(drive.joint)
         layout.append(_layout_row(layout, "revolute_drive", drive.name, "rz", joint.body_i, joint.body_j, "rad"))
+    for drive in mechanism._prismatic_drives:
+        joint = mechanism._joint_named(drive.joint)
+        layout.append(_layout_row(layout, "prismatic_drive", drive.name, "z", joint.body_i, joint.body_j, "m"))
     if len(layout) != len(mechanism.constraint_residual(poses)):
         raise ValueError("constraint layout does not match residual rows")
     return layout
@@ -722,6 +729,13 @@ def _drive_samples(mechanism, times):
     for drive in mechanism._revolute_drives:
         samples.append({
             "name": drive.name, "joint": drive.joint, "coordinate": "angle",
+            "value": [float(drive.law.value(float(time))) for time in times],
+            "velocity": [float(drive.law.velocity(float(time))) for time in times],
+            "acceleration": [float(drive.law.acceleration(float(time))) for time in times],
+        })
+    for drive in mechanism._prismatic_drives:
+        samples.append({
+            "name": drive.name, "joint": drive.joint, "coordinate": "displacement",
             "value": [float(drive.law.value(float(time))) for time in times],
             "velocity": [float(drive.law.velocity(float(time))) for time in times],
             "acceleration": [float(drive.law.acceleration(float(time))) for time in times],

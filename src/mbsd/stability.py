@@ -56,14 +56,15 @@ _STABLE_ERRORS = ("MechanismSolveError", "NotPortableError")
 
 _STABLE_SPATIAL = (
     # vocabulary and portable model
-    "FixedJoint3D", "Frame3D", "ParallelAxesJoint3D", "Pose3D", "Quaternion", "RevoluteJoint3D",
+    "FixedJoint3D", "Frame3D", "ParallelAxesJoint3D", "Pose3D", "PrismaticJoint3D", "Quaternion",
+    "RevoluteJoint3D",
     "SpatialBody", "SpatialModel", "SphericalJoint3D", "SPATIAL_MODEL_SCHEMA",
     "SPATIAL_MODEL_SCHEMA_VERSION", "SUPPORTED_SPATIAL_MODEL_SCHEMA_VERSIONS",
     "load_spatial_model_payload", "spatial_model_from_payload", "validate_spatial_model_payload",
     # builder, kinematics and the one simulate()
     "ConsistentVelocities", "SpatialBodyHandle", "SpatialCoordinateDrive", "SpatialFrameHandle",
     "SpatialKinematicResult", "SpatialMechanism", "SpatialModelDiagnostics",
-    "SpatialResultDiagnostics", "SpatialRevoluteDrive", "load_spatial_kinematic_result_payload",
+    "SpatialResultDiagnostics", "SpatialPrismaticDrive", "SpatialRevoluteDrive", "load_spatial_kinematic_result_payload",
     "validate_spatial_kinematic_result_payload", "RigidBodyLoad", "RigidBodyPairInteraction",
     "RigidBodyPairTorque",
     "ConstrainedDynamicsDiagnostics", "ConstrainedRigidBodyDynamicsResult",
@@ -118,7 +119,7 @@ _SPATIAL_METHODS_STABLE = (
     "constraint_time_derivative", "coordinate_drive", "diagnostics", "drive_efforts",
     "excitation_id", "fixed", "frame", "from_dict", "from_json", "from_spatial_model", "ground",
     "model_diagnostics", "model_id", "nbody", "ncoord", "pair_interaction", "pair_torque", "parallel_axes",
-    "portable", "redundant_constraints", "result_diagnostics", "result_to_dict",
+    "portable", "prismatic", "prismatic_drive", "redundant_constraints", "result_diagnostics", "result_to_dict",
     "result_to_json", "revolute", "revolute_drive", "rigid_body_load", "simulate",
     "solve_kinematics", "solve_position", "solve_velocity", "spherical", "to_dict", "to_json",
     "to_spatial_model", "validate",

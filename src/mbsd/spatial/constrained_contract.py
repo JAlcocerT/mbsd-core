@@ -2,7 +2,8 @@
 
 Schema v3 adds parallel-axes and revolute-drive rows, results without
 constraints (free bodies), and the ``drive_efforts`` block. Schema v4 adds
-torque pairs (``interaction_torque_world``).
+torque pairs (``interaction_torque_world``), prismatic joint and drive rows,
+and the ``constraint_bias`` provenance.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ from .vocabulary import Quaternion
 
 V2_LAYOUT_KINDS = {"ground", "spherical", "fixed", "revolute", "drive"}
 V3_LAYOUT_KINDS = V2_LAYOUT_KINDS | {"parallel_axes", "revolute_drive"}
-V4_LAYOUT_KINDS = V3_LAYOUT_KINDS
+V4_LAYOUT_KINDS = V3_LAYOUT_KINDS | {"prismatic", "prismatic_drive"}
 
 
 def validate_constrained_payload_v2(
@@ -137,7 +138,7 @@ def validate_constrained_payload_v2(
 
 
 def _drive_efforts(value, layout, multipliers, drive_samples):
-    drive_rows = [row for row in layout if row["kind"] in {"drive", "revolute_drive"}]
+    drive_rows = [row for row in layout if row["kind"] in {"drive", "revolute_drive", "prismatic_drive"}]
     if not isinstance(value, list) or len(value) != len(drive_rows):
         raise ValueError("drive_efforts must list every drive row")
     samples = {sample.get("name"): sample for sample in drive_samples if isinstance(sample, Mapping)}

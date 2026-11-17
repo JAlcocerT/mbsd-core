@@ -443,6 +443,9 @@
       "Pose3D": {
         "status": "stable"
       },
+      "PrismaticJoint3D": {
+        "status": "stable"
+      },
       "Quaternion": {
         "status": "stable"
       },
@@ -507,6 +510,9 @@
         "status": "stable"
       },
       "SpatialModelDiagnostics": {
+        "status": "stable"
+      },
+      "SpatialPrismaticDrive": {
         "status": "stable"
       },
       "SpatialResidualSummary": {
@@ -745,6 +751,12 @@
         "status": "stable"
       },
       "portable": {
+        "status": "stable"
+      },
+      "prismatic": {
+        "status": "stable"
+      },
+      "prismatic_drive": {
         "status": "stable"
       },
       "redundant_constraints": {
